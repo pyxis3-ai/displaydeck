@@ -132,7 +132,7 @@ static NSString *ddFriendlyTunnelError(NSString *raw) {
 
     [self ensureDiscoveryKey];
     NSString *fwd = [NSString stringWithFormat:
-        @"restrict,port-forwarding,permitlisten=\"%d\",permitlisten=\"%d\" %@",
+        @"restrict,port-forwarding,command=\"/usr/sbin/nologin\",permitlisten=\"%d\",permitlisten=\"%d\" %@",
         self.sshPort, self.vncPort, self.publicKey ?: @""];
     NSString *disc = [NSString stringWithFormat:
         @"restrict,command=\"/usr/local/bin/dd-list-peers\" %@",

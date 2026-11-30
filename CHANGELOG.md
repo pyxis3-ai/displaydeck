@@ -2,6 +2,12 @@
 
 All notable changes to DisplayDeck are documented here. Format follows [Keep a Changelog](https://keepachangelog.com); versions follow [SemVer](https://semver.org).
 
+## [Unreleased]
+
+### Security
+
+- **The relay key can no longer run commands on the relay host.** The `authorized_keys` line the app shows for its forwarding key now carries `command="/usr/sbin/nologin"`. `restrict` stops a terminal but not a command, so the key could run any command as the relay's `tunnel` user. Forwarding (`ssh -N -R`, `-L`, `-W`) is unaffected. Add the option to the line already installed on your relay.
+
 ## [2.8.22] - 2026-10-10
 
 ### Changed
