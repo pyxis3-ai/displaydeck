@@ -114,7 +114,7 @@ It launches at login by default - toggle that under the menu-bar icon → **Sett
 brew uninstall --cask displaydeck      # if installed via Homebrew
 ```
 
-From source, or to remove the Dock scripting addition installed for transparency:
+From source:
 
 ```sh
 make uninstall      # removes the app + (with admin) the scripting addition & sudoers entry
