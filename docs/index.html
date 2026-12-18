@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#13151a" />
     <title>DisplayDeck - total control of your Mac's displays</title>
@@ -72,6 +72,7 @@
         padding: 0;
       }
       html {
+        touch-action: pan-x pan-y;
         scroll-behavior: smooth;
         overflow-x: hidden;
       }
@@ -730,6 +731,9 @@
         }
       }
     </style>
+    <script>
+      for (const type of ["gesturestart", "gesturechange", "gestureend"]) document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+    </script>
   </head>
   <body>
     <div class="menubar">

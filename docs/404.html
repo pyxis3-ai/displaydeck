@@ -2,13 +2,16 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#13151a" />
     <meta name="robots" content="noindex" />
     <title>Not found - DisplayDeck</title>
     <link rel="icon" type="image/png" href="https://pyxis3-ai.github.io/displaydeck/assets/icon.png" />
     <style>
+      html {
+        touch-action: pan-x pan-y;
+      }
       html,
       body {
         height: 100%;
@@ -61,6 +64,9 @@
         filter: brightness(1.05);
       }
     </style>
+    <script>
+      for (const type of ["gesturestart", "gesturechange", "gestureend"]) document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+    </script>
   </head>
   <body>
     <div class="wrap">
