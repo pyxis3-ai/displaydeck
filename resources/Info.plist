@@ -17,13 +17,15 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.8.22</string>
+	<string>2.9.0</string>
 	<key>CFBundleVersion</key>
-	<string>2.8.22</string>
+	<string>2.9.0</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>DisplayDeck opens SSH and file transfer sessions in Terminal, and logs out or restarts this Mac when you choose that in its menu.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>

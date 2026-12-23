@@ -7,26 +7,11 @@ extern CGError CGSConfigureDisplayEnabled(CGDisplayConfigRef config,
                                           CGDirectDisplayID display,
                                           bool enabled);
 
-extern NSErrorDomain const DDErrorDomain;
-
-typedef NS_ERROR_ENUM(DDErrorDomain, DDErrorCode) {
-    DDErrorCGConfigFailed        = 1,
-    DDErrorInvalidMode           = 2,
-    DDErrorRequiresMacOS14       = 5,
-    DDErrorAlreadyForced         = 6,
-    DDErrorNotForced             = 7,
-    DDErrorReadCurrentModeFailed = 8,
-    DDErrorVirtualCreateFailed   = 9,
-    DDErrorVirtualApplyFailed    = 10,
-    DDErrorVirtualNoDisplayID    = 11,
-};
-
 @interface DDDisplayInfo : NSObject
 @property (nonatomic) CGDirectDisplayID displayID;
 @property (nonatomic, copy) NSString *name;
 @property (nonatomic) BOOL isBuiltIn;
 @property (nonatomic) BOOL isActive;
-@property (nonatomic) BOOL isMain;
 @property (nonatomic) size_t pixelWidth;
 @property (nonatomic) size_t pixelHeight;
 @property (nonatomic) size_t logicalWidth;
@@ -47,41 +32,50 @@ typedef NS_ERROR_ENUM(DDErrorDomain, DDErrorCode) {
 @end
 
 typedef void (^DisplayChangeBlock)(void);
-typedef void (^DDForceHiDPICompletion)(BOOL success, NSError * _Nullable error);
 
 @interface DisplayManager : NSObject
 
 + (instancetype)shared;
 
-+ (CGSize)maxHiDPIFramebuffer;
 + (NSArray<NSValue *> *)hidpiLogicalSizesForPanel:(CGSize)panelPixels;
 
 - (NSArray<DDDisplayInfo *> *)allDisplays;
 - (NSArray<DDDisplayMode *> *)modesForDisplay:(CGDirectDisplayID)displayID;
 - (NSString *)nameForDisplayID:(CGDirectDisplayID)displayID;
 - (nullable DDDisplayInfo *)builtInDisplay;
-- (BOOL)hasExternalDisplay;
-- (BOOL)recoverStrandedBuiltIn;
+// Asleep ones do not count: an unplugged monitor can stay listed as asleep.
+- (BOOL)hasAwakeExternalDisplay;
 - (CGSize)nativePanelPixelsForDisplay:(CGDirectDisplayID)displayID;
-- (CGSize)physicalPixelsForDisplay:(CGDirectDisplayID)displayID;
+- (CGSize)unnotchedPanelPixelsForDisplay:(CGDirectDisplayID)displayID;
+
+// The physical display behind `displayID`: while HiDPI is forced the screen
+// macOS reports is a virtual one that the real panel mirrors.
+- (CGDirectDisplayID)panelForDisplay:(CGDirectDisplayID)displayID;
+
+// Shows the same picture as another physical display.
+- (BOOL)mirrorsAnotherPanel:(CGDirectDisplayID)displayID;
 
 - (BOOL)disableDisplay:(CGDirectDisplayID)displayID error:(NSError **)error;
-- (BOOL)enableDisplay:(CGDirectDisplayID)displayID error:(NSError **)error;
+// Waits up to a second for the display, and answers whether it is on.
+- (BOOL)enableDisplay:(CGDirectDisplayID)displayID;
+// Turns the built-in display back on if it is off and no awake external one is
+// left. Calls back only when there was something to do.
+- (void)recoverBuiltInWithCompletion:(void (^)(BOOL recovered))completion;
 - (BOOL)setMode:(DDDisplayMode *)mode forDisplay:(CGDirectDisplayID)displayID error:(NSError **)error;
 
-- (void)forceHiDPIForDisplay:(CGDirectDisplayID)displayID
-                      atMode:(nullable DDDisplayMode *)mode
-                  completion:(DDForceHiDPICompletion)completion;
 - (NSArray<DDDisplayMode *> *)forceHiDPIOptionsForDisplay:(CGDirectDisplayID)displayID;
+- (BOOL)forceHiDPIForDisplay:(CGDirectDisplayID)displayID
+                      atMode:(DDDisplayMode *)mode
+                       error:(NSError **)error;
 - (BOOL)stopForcedHiDPIForDisplay:(CGDirectDisplayID)displayID error:(NSError **)error;
 - (BOOL)isHiDPIForcedForDisplay:(CGDirectDisplayID)displayID;
 - (nullable DDDisplayMode *)forcedTargetForDisplay:(CGDirectDisplayID)displayID;
-- (void)cleanUpAllVirtualDisplays;
+- (void)stopAnyForcedHiDPI;
 - (void)pruneStaleVirtualDisplays;
 - (void)realignForcedDisplay;
 
 - (void)startMonitoringWithChangeHandler:(DisplayChangeBlock)handler;
-- (void)stopMonitoring;
+- (void)scheduleChangeNotificationAfter:(NSTimeInterval)delay;
 
 @end
 

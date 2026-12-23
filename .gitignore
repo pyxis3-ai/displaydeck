@@ -3,7 +3,8 @@
 .LSOverride
 *.o
 *.d
-DisplayDeck
+/DisplayDeck
+/tests/run
 DisplayDeck.app/
 sa/bin/
 AppIcon.icns

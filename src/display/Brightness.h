@@ -9,10 +9,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (BOOL)supportsBrightness:(CGDirectDisplayID)displayID;
 
-- (BOOL)setBrightnessPercent:(uint8_t)percent
-                  forDisplay:(CGDirectDisplayID)displayID
-                       error:(NSError **)error;
+- (void)setBrightnessPercent:(uint8_t)percent forDisplay:(CGDirectDisplayID)displayID;
 
+// -1 when it is not known.
 - (int)brightnessPercentForDisplay:(CGDirectDisplayID)displayID;
 
 - (BOOL)supportsAutoBrightness:(CGDirectDisplayID)displayID;

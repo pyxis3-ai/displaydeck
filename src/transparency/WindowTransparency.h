@@ -3,6 +3,12 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// Boolean preferences. Call -preferencesChanged after changing one.
+
+// Off shows every window at 100% while keeping the stored values.
+extern NSString *const DDTransparencyEnabledKey;
+extern NSString *const DDTransparencyBlurKey;
+
 @interface DDWindow : NSObject
 @property (nonatomic) uint32_t windowID;
 @property (nonatomic) float alpha;
@@ -21,25 +27,30 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (instancetype)shared;
 
-@property (nonatomic) BOOL frostedBlur;
-// Off shows every window at 100% while keeping the stored values.
-@property (nonatomic) BOOL enabled;
+// The Dock helper started or stopped loading.
+@property (nonatomic, copy, nullable) void (^onChange)(void);
+@property (nonatomic, copy, nullable) void (^onFailure)(NSString *message);
+
+// Why this Mac cannot run the Dock helper at all, or nil when it can.
++ (nullable NSString *)unsupportedReason;
+
 @property (nonatomic, readonly) BOOL applyFailing;
+@property (nonatomic, readonly) BOOL loadingBackend;
 @property (nonatomic, readonly) float alphaForAllApps;
 
 - (BOOL)backendAvailable;
-- (void)ensureBackendLoaded;
+// Installs the Dock helper if needed (asks for an admin password) and loads it.
+- (void)loadBackend;
 
 - (NSArray<DDAppWindows *> *)appsWithWindows;
 
-- (BOOL)setAlpha:(float)alpha forApp:(pid_t)pid error:(NSError **)error;
-- (BOOL)setAlphaForAllWindows:(float)alpha error:(NSError **)error;
-- (BOOL)resetAllWindows:(NSError **)error;
+- (void)setAlpha:(float)alpha forApp:(pid_t)pid;
+- (void)setAlphaForAllApps:(float)alpha;
+- (BOOL)setPinned:(BOOL)pinned forApp:(pid_t)pid;
+- (void)preferencesChanged;
+
 - (void)startLiveUpdates;
 - (void)restoreWindowsForQuit;
-- (void)reapplyBlurForAllWindows;
-
-- (BOOL)setPinned:(BOOL)pinned forApp:(pid_t)pid error:(NSError **)error;
 
 @end
 

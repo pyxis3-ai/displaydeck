@@ -3,6 +3,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// Posted when a boost overlay appears.
+extern NSNotificationName const DDOverlayWindowsChanged;
+
 @interface BrightnessBooster : NSObject
 
 + (instancetype)shared;

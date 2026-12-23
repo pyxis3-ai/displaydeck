@@ -1,4 +1,3 @@
-
 APP_NAME   = DisplayDeck
 BUNDLE     = $(APP_NAME).app
 
@@ -6,27 +5,14 @@ CC         = clang
 CFLAGS     = -fobjc-arc -Wall -Wextra -O2 -fstack-protector-strong \
              -mmacosx-version-min=14.0 -MMD -MP
 INCLUDES   = -Isrc/app -Isrc/common -Isrc/display -Isrc/power \
-             -Isrc/transparency -Isrc/window -Isrc/remote
+             -Isrc/transparency -Isrc/window -Isrc/remote -Isa
 FRAMEWORKS = -framework Cocoa -framework CoreGraphics -framework IOKit \
              -framework ServiceManagement -framework UserNotifications \
              -framework CoreDisplay -framework Metal -framework QuartzCore \
              -framework ApplicationServices -framework Carbon \
              -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo \
-             -framework IOSurface
-SOURCES    = src/main.m \
-             src/app/AppDelegate.m \
-             src/common/DDUtil.m \
-             src/display/DisplayManager.m src/display/HiDPIInjector.m \
-             src/display/Brightness.m src/display/BrightnessBooster.m \
-             src/display/ColorTemperature.m \
-             src/display/Sharpen.m \
-             src/display/Dithering.m \
-             src/display/SharpenShader.m \
-             src/power/Caffeine.m \
-             src/transparency/WindowTransparency.m \
-             src/window/AXWindow.m \
-             src/window/WindowPiP.m src/window/WindowManager.m \
-             src/remote/RemoteAccess.m
+             -framework IOSurface -framework ColorSync
+SOURCES    = $(wildcard src/*.m src/*/*.m)
 OBJECTS    = $(SOURCES:.m=.o)
 DEPS       = $(SOURCES:.m=.d)
 EXECUTABLE = $(APP_NAME)
@@ -48,7 +34,7 @@ SA_DIR     = sa
 SA_FLAGS   = -O2 -arch arm64e -mmacosx-version-min=11.0
 SA_BIN     = $(SA_DIR)/bin
 
-.PHONY: all clean bundle sign install uninstall icon sa zip signing-identity
+.PHONY: all clean bundle sign install uninstall icon sa zip signing-identity test analyze
 
 all: bundle sign
 
@@ -60,12 +46,30 @@ all: bundle sign
 $(EXECUTABLE): $(OBJECTS)
 	$(CC) $(CFLAGS) $(FRAMEWORKS) $(OBJECTS) -o $@
 
+tests/run: tests/main.m $(filter-out src/main.o src/app/AppDelegate.o,$(OBJECTS))
+	$(CC) $(CFLAGS) $(INCLUDES) $(FRAMEWORKS) $^ -o $@
+
+test: tests/run
+	@tests/run
+
+ANALYZE    = --analyze -Wall -Wextra -Werror -Xclang -analyzer-werror -Xclang -analyzer-output=text
+ANALYZED   = $(patsubst %,analyze/%,$(SOURCES) tests/main.m $(wildcard tools/*.m sa/*.m))
+
+.PHONY: $(ANALYZED)
+analyze: $(ANALYZED)
+
+$(filter analyze/sa/%,$(ANALYZED)): analyze/%:
+	@$(CC) $(SA_FLAGS) $(ANALYZE) $*
+
+$(filter-out analyze/sa/%,$(ANALYZED)): analyze/%:
+	@$(CC) $(CFLAGS) $(INCLUDES) $(ANALYZE) -MF /dev/null $*
+
 $(SA_BIN)/loader: $(SA_DIR)/loader.m
 	@mkdir -p $(SA_BIN)
 	@$(CC) $(SA_FLAGS) -framework Cocoa $(SA_DIR)/loader.m -o $@
 	@codesign -f -s - $@
 
-$(SA_BIN)/payload: $(SA_DIR)/payload.m
+$(SA_BIN)/payload: $(SA_DIR)/payload.m $(SA_DIR)/protocol.h
 	@mkdir -p $(SA_BIN)
 	@$(CC) $(SA_FLAGS) -shared -fPIC -F /System/Library/PrivateFrameworks \
 	    -framework SkyLight -framework Foundation $(SA_DIR)/payload.m -o $@
@@ -75,11 +79,10 @@ sa: $(SA_BIN)/loader $(SA_BIN)/payload
 	@echo "Built scripting addition (arm64e)"
 
 AppIcon.icns: tools/build_icon.m
-	@$(CC) -fobjc-arc -O0 -mmacosx-version-min=14.0 -framework Cocoa \
-	    tools/build_icon.m -o /tmp/dd-build-icon
-	@/tmp/dd-build-icon AppIcon.iconset
-	@iconutil -c icns AppIcon.iconset -o AppIcon.icns
-	@rm -rf AppIcon.iconset /tmp/dd-build-icon
+	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && \
+	$(CC) -fobjc-arc -mmacosx-version-min=14.0 -framework Cocoa tools/build_icon.m -o "$$tmp/build_icon" && \
+	"$$tmp/build_icon" "$$tmp/AppIcon.iconset" && \
+	iconutil -c icns "$$tmp/AppIcon.iconset" -o $@
 	@echo "Built AppIcon.icns"
 
 icon: AppIcon.icns
@@ -102,25 +105,30 @@ sign: bundle
 	@echo "Signed $(BUNDLE) ($(SIGN_LABEL))"
 
 signing-identity:
-	@OSSL=$$(command -v /opt/homebrew/bin/openssl || command -v openssl); \
+	@if [ -e "$(SIGN_KEYCHAIN)" ]; then \
+	    echo "$(SIGN_KEYCHAIN) already exists. A different identity would make macOS ask for every permission again."; exit 1; fi
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	OSSL=$$(command -v /opt/homebrew/bin/openssl || command -v openssl); \
 	KC="$(SIGN_KEYCHAIN)"; PW="$(SIGN_KEYCHAIN_PW)"; \
-	security delete-keychain "$$KC" 2>/dev/null || true; \
+	printf '[req]\ndistinguished_name=dn\nx509_extensions=v3\nprompt=no\n[dn]\nCN=DisplayDeck Self-Signed\n[v3]\nbasicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n' > "$$tmp/dd.cnf"; \
+	$$OSSL req -x509 -newkey rsa:2048 -keyout "$$tmp/dd.key" -out "$$tmp/dd.crt" -days 7300 -nodes -config "$$tmp/dd.cnf" -extensions v3; \
+	$$OSSL pkcs12 -export -legacy -inkey "$$tmp/dd.key" -in "$$tmp/dd.crt" -out "$$tmp/dd.p12" -name "DisplayDeck Self-Signed" -passout pass:"$$PW"; \
 	security create-keychain -p "$$PW" "$$KC"; \
 	security set-keychain-settings "$$KC"; \
 	security unlock-keychain -p "$$PW" "$$KC"; \
-	printf '[req]\ndistinguished_name=dn\nx509_extensions=v3\nprompt=no\n[dn]\nCN=DisplayDeck Self-Signed\n[v3]\nbasicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n' > /tmp/dd.cnf; \
-	$$OSSL req -x509 -newkey rsa:2048 -keyout /tmp/dd.key -out /tmp/dd.crt -days 7300 -nodes -config /tmp/dd.cnf -extensions v3 2>/dev/null; \
-	$$OSSL pkcs12 -export -legacy -inkey /tmp/dd.key -in /tmp/dd.crt -out /tmp/dd.p12 -name "DisplayDeck Self-Signed" -passout pass:"$$PW" 2>/dev/null; \
-	security import /tmp/dd.p12 -k "$$KC" -P "$$PW" -T /usr/bin/codesign -A; \
-	security set-key-partition-list -S apple-tool:,apple:,unsigned: -s -k "$$PW" "$$KC" >/dev/null 2>&1; \
-	EX=$$(security list-keychains -d user | sed 's/"//g' | xargs); security list-keychains -d user -s "$$KC" $$EX; \
-	rm -f /tmp/dd.key /tmp/dd.crt /tmp/dd.p12 /tmp/dd.cnf; \
+	security import "$$tmp/dd.p12" -k "$$KC" -P "$$PW" -T /usr/bin/codesign -A; \
+	security set-key-partition-list -S apple-tool:,apple:,unsigned: -s -k "$$PW" "$$KC" >/dev/null; \
+	security list-keychains -d user | sed 's/^ *"//; s/"$$//' | tr '\n' '\0' | xargs -0 security list-keychains -d user -s "$$KC"; \
 	echo "Created signing identity:"; security find-identity -p codesigning "$$KC"
 
+QUIT_APP = pkill -x $(APP_NAME) && for i in $$(seq 50); do pgrep -qx $(APP_NAME) || break; sleep 0.1; done; true
+
 install: all
+	@$(QUIT_APP)
 	@rm -rf "/Applications/$(BUNDLE)"
 	@cp -R "$(BUNDLE)" /Applications/
-	@echo "Installed to /Applications/$(BUNDLE)"
+	@open "/Applications/$(BUNDLE)"
+	@echo "Installed and opened /Applications/$(BUNDLE)"
 
 zip: all
 	@rm -f "$(APP_NAME).app.zip"
@@ -128,17 +136,16 @@ zip: all
 	@echo "Wrote $(APP_NAME).app.zip ($$(shasum -a 256 "$(APP_NAME).app.zip" | cut -d' ' -f1))"
 
 uninstall:
+	@$(QUIT_APP)
 	@rm -rf "/Applications/$(BUNDLE)"
 	@echo "Removed /Applications/$(BUNDLE)"
-	@if [ -e /Library/DisplayDeck ] || [ -e /etc/sudoers.d/displaydeck ]; then \
+	@if [ -e /Library/DisplayDeck ] || ls /etc/sudoers.d/displaydeck* >/dev/null 2>&1; then \
 	    echo "Removing scripting addition (requires admin)…"; \
-	    sudo rm -rf /Library/DisplayDeck /etc/sudoers.d/displaydeck && \
+	    sudo rm -rf /Library/DisplayDeck /etc/sudoers.d/displaydeck* && \
 	    echo "Removed scripting addition + sudoers entry"; \
 	fi
 
 clean:
-	@rm -f $(OBJECTS) $(DEPS)
-	@find . -name '*.o' -o -name '*.d' | xargs rm -f 2>/dev/null || true
-	@rm -f $(EXECUTABLE) AppIcon.icns
-	@rm -rf "$(BUNDLE)" AppIcon.iconset $(SA_BIN)
+	@rm -f $(OBJECTS) $(DEPS) $(EXECUTABLE) tests/run tests/run.d AppIcon.icns "$(APP_NAME).app.zip"
+	@rm -rf "$(BUNDLE)" $(SA_BIN)
 	@echo "Cleaned"

@@ -1,18 +1,17 @@
 #import "DisplayManager.h"
 #import "DDUtil.h"
-#import <AppKit/AppKit.h>
-#import <IOKit/IOKitLib.h>
-#import <IOKit/graphics/IOGraphicsLib.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
-#include <math.h>
-#include <os/log.h>
-
-NSErrorDomain const DDErrorDomain = @"com.local.DisplayDeck";
+#include <bsm/audit.h>
+#include <bsm/audit_session.h>
+#include <sys/sysctl.h>
 
 static const NSTimeInterval kDDCoalesceInterval = 0.5;
 
 static const NSTimeInterval kDDVirtualOnlineTimeout = 15.0;
+
+static const NSTimeInterval kDDEnableTimeout = 1.0;
 
 static const double kDDAspectTolerance = 0.005;
 
@@ -23,6 +22,8 @@ static const size_t kDDMinLogicalW = 800;
 
 typedef struct { uint32_t width; uint32_t height; } SLVirtualDisplaySize;
 
+static const SLVirtualDisplaySize kDDLargestFramebuffer = { 10240, 5760 };
+
 @interface SLVirtualDisplayMode : NSObject
 - (instancetype)initWithSizeInPixels:(SLVirtualDisplaySize)pixels
                         sizeInPoints:(SLVirtualDisplaySize)points
@@ -32,7 +33,6 @@ typedef struct { uint32_t width; uint32_t height; } SLVirtualDisplaySize;
 
 @interface SLVirtualDisplayConfiguration : NSObject
 + (instancetype)configurationWithDisplayInfo:(NSDictionary *)displayInfo;
-@property (nonatomic) NSUInteger options;
 @end
 
 @interface SLVirtualDisplaySettings : NSObject
@@ -53,11 +53,6 @@ typedef struct { uint32_t width; uint32_t height; } SLVirtualDisplaySize;
 
 extern CFDictionaryRef CoreDisplay_DisplayCreateInfoDictionary(CGDirectDisplayID display)
     CF_RETURNS_RETAINED;
-
-static NSError *ddMakeCGError(CGError cgError, NSString *phase) {
-    return DDError(DDErrorDomain, DDErrorCGConfigFailed,
-                   @"%@ (CGError %d).", phase, cgError);
-}
 
 static CFArrayRef ddCopyAllModes(CGDirectDisplayID displayID) CF_RETURNS_RETAINED {
     NSDictionary *opts = @{
@@ -96,21 +91,32 @@ static CGSize ddCurrentPixelSize(CGDirectDisplayID displayID) {
 
 typedef CGError (^DisplayConfigBlock)(CGDisplayConfigRef config);
 
+static NSString *const kDisabledDisplaysKey = @"DDDisabledDisplays";
+
 @interface DisplayManager ()
 @property (nonatomic, copy) DisplayChangeBlock changeHandler;
-@property (nonatomic) NSInteger coalesceToken;
-@property (nonatomic) BOOL monitoring;
-@property (nonatomic, strong) id sharedVirtualDisplay;
+@property (nonatomic) NSTimeInterval changeDue;
+@property (nonatomic) NSInteger changeToken;
+@property (nonatomic, strong) SLVirtualDisplay *virtualDisplay;
 @property (nonatomic) CGDirectDisplayID forcedPhysical;
 @property (nonatomic, strong) DDDisplayMode *forcedTarget;
 @property (nonatomic, strong) DDDisplayMode *preForceMode;
 @property (nonatomic, strong) NSDictionary<NSNumber *, NSValue *> *preForceTopology;
-@property (nonatomic) BOOL realignInFlight;
 @property (nonatomic) BOOL applyingForce;
+@property (nonatomic) BOOL recovering;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, DDDisplayInfo *> *disabledInfos;
-- (void)scheduleChangeNotification;
-- (void)clearForceState;
 @end
+
+// macOS drops a "disabled" state when the login session ends, so what was
+// saved in another session no longer describes any display.
+static NSString *ddLoginSession(void) {
+    char boot[64] = "";
+    size_t length = sizeof boot;
+    sysctlbyname("kern.bootsessionuuid", boot, &length, NULL, 0);
+    auditinfo_addr_t info = {0};
+    getaudit_addr(&info, sizeof info);
+    return [NSString stringWithFormat:@"%s/%d", boot, info.ai_asid];
+}
 
 static void displayReconfigCallback(CGDirectDisplayID display __unused,
                                      CGDisplayChangeSummaryFlags flags,
@@ -118,7 +124,7 @@ static void displayReconfigCallback(CGDirectDisplayID display __unused,
     if (flags & kCGDisplayBeginConfigurationFlag) return;
     DisplayManager *mgr = (__bridge DisplayManager *)userInfo;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [mgr scheduleChangeNotification];
+        [mgr scheduleChangeNotificationAfter:kDDCoalesceInterval];
     });
 }
 
@@ -127,26 +133,26 @@ static void displayReconfigCallback(CGDirectDisplayID display __unused,
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _forcedPhysical = kCGNullDirectDisplay;
         _disabledInfos = [NSMutableDictionary dictionary];
         [self loadDisabledInfos];
     }
     return self;
 }
 
-static NSString *const kDisabledDisplaysKey = @"DDDisabledDisplays";
-
 - (void)loadDisabledInfos {
-    NSDictionary *saved = [[NSUserDefaults standardUserDefaults]
-                           dictionaryForKey:kDisabledDisplaysKey];
-    for (NSString *key in saved) {
-        NSDictionary *d = saved[key];
-        if (![d isKindOfClass:[NSDictionary class]]) continue;
+    NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:kDisabledDisplaysKey];
+    // Releases up to 2.8.22 saved the displays without the session. Only the
+    // built-in, which recovery depends on, is worth trusting then.
+    BOOL sessionKnown = saved[@"session"] != nil;
+    if (sessionKnown && ![saved[@"session"] isEqual:ddLoginSession()]) return;
+    NSDictionary<NSString *, NSDictionary *> *displays = sessionKnown ? saved[@"displays"] : saved;
+    for (NSString *key in displays) {
+        NSDictionary *d = displays[key];
+        if (!sessionKnown && ![d[@"builtin"] boolValue]) continue;
         DDDisplayInfo *info = [[DDDisplayInfo alloc] init];
         info.displayID     = (CGDirectDisplayID)key.longLongValue;
-        info.name          = d[@"name"] ?: @"Display";
+        info.name          = d[@"name"];
         info.isBuiltIn     = [d[@"builtin"] boolValue];
-        info.isActive      = NO;
         info.pixelWidth    = [d[@"pw"] unsignedLongValue];
         info.pixelHeight   = [d[@"ph"] unsignedLongValue];
         info.logicalWidth  = [d[@"lw"] unsignedLongValue];
@@ -158,17 +164,18 @@ static NSString *const kDisabledDisplaysKey = @"DDDisabledDisplays";
 }
 
 - (void)saveDisabledInfos {
-    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    NSMutableDictionary *displays = [NSMutableDictionary dictionary];
     for (NSNumber *idNum in self.disabledInfos) {
         DDDisplayInfo *i = self.disabledInfos[idNum];
-        out[idNum.stringValue] = @{
-            @"name": i.name ?: @"Display", @"builtin": @(i.isBuiltIn),
+        displays[idNum.stringValue] = @{
+            @"name": i.name, @"builtin": @(i.isBuiltIn),
             @"pw": @(i.pixelWidth), @"ph": @(i.pixelHeight),
             @"lw": @(i.logicalWidth), @"lh": @(i.logicalHeight),
             @"hz": @(i.refreshRate), @"hidpi": @(i.isHiDPI),
         };
     }
-    [[NSUserDefaults standardUserDefaults] setObject:out forKey:kDisabledDisplaysKey];
+    [NSUserDefaults.standardUserDefaults setObject:@{ @"session": ddLoginSession(), @"displays": displays }
+                                            forKey:kDisabledDisplaysKey];
 }
 
 + (instancetype)shared {
@@ -187,7 +194,7 @@ static NSString *const kDisabledDisplaysKey = @"DDDisabledDisplays";
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         uint64_t budget = dev ? dev.recommendedMaxWorkingSetSize : 0;
         const uint64_t GB = 1024ULL * 1024 * 1024;
-        if      (budget >= 16 * GB) cap = CGSizeMake(10240, 5760);
+        if      (budget >= 16 * GB) cap = CGSizeMake(kDDLargestFramebuffer.width, kDDLargestFramebuffer.height);
         else if (budget >=  8 * GB) cap = CGSizeMake(7680, 4800);
         else if (budget >=  4 * GB) cap = CGSizeMake(6400, 4000);
         else                        cap = CGSizeMake(5120, 2880);
@@ -216,159 +223,83 @@ static NSString *const kDisabledDisplaysKey = @"DDDisabledDisplays";
 
 - (BOOL)performDisplayConfig:(DisplayConfigBlock)block error:(NSError **)error {
     CGDisplayConfigRef config;
+    NSString *phase = @"begin";
     CGError err = CGBeginDisplayConfiguration(&config);
-    if (err != kCGErrorSuccess) {
-        os_log(OS_LOG_DEFAULT,
-               "DisplayDeck: CGBeginDisplayConfiguration → CGError %{public}d", (int)err);
-        if (error) *error = ddMakeCGError(err, @"Failed to begin display configuration");
-        return NO;
+    if (err == kCGErrorSuccess) {
+        phase = @"prepare";
+        err = block(config);
+        if (err != kCGErrorSuccess) {
+            CGCancelDisplayConfiguration(config);
+        } else {
+            phase = @"commit";
+            err = CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+        }
     }
-
-    err = block(config);
-    if (err != kCGErrorSuccess) {
-        os_log(OS_LOG_DEFAULT,
-               "DisplayDeck: display-config block → CGError %{public}d", (int)err);
-        CGCancelDisplayConfiguration(config);
-        if (error) *error = ddMakeCGError(err, @"Display configuration step failed");
-        return NO;
-    }
-
-    err = CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
-    if (err != kCGErrorSuccess) {
-        os_log(OS_LOG_DEFAULT,
-               "DisplayDeck: CGCompleteDisplayConfiguration → CGError %{public}d", (int)err);
-        CGCancelDisplayConfiguration(config);
-        if (error) *error = ddMakeCGError(err, @"Failed to commit display configuration");
-        return NO;
-    }
-
-    return YES;
+    if (err == kCGErrorSuccess) return YES;
+    DDLog(@"could not %@ the display configuration (CGError %d)", phase, err);
+    if (error) *error = DDError(@"Could not %@ the display configuration (CGError %d).", phase, err);
+    return NO;
 }
 
 - (BOOL)isVirtualDisplayID:(CGDirectDisplayID)displayID {
-    SLVirtualDisplay *vd = self.sharedVirtualDisplay;
-    return vd && vd.displayID == displayID;
+    return self.virtualDisplay && self.virtualDisplay.displayID == displayID;
 }
 
-- (void)clearForceState {
-    self.forcedPhysical   = kCGNullDirectDisplay;
-    self.forcedTarget     = nil;
-    self.preForceMode     = nil;
-    self.preForceTopology = nil;
+- (CGDirectDisplayID)panelForDisplay:(CGDirectDisplayID)displayID {
+    return [self isVirtualDisplayID:displayID] ? self.forcedPhysical : displayID;
 }
 
-- (void)unmirrorDisplay:(CGDirectDisplayID)displayID {
-    NSError *error = nil;
-    BOOL ok = [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
-        return CGConfigureDisplayMirrorOfDisplay(config, displayID, kCGNullDirectDisplay);
-    } error:&error];
-    if (!ok) {
-        NSLog(@"DisplayDeck: Warning: failed to unmirror 0x%X: %@", displayID, error);
-    }
+- (BOOL)mirrorsAnotherPanel:(CGDirectDisplayID)displayID {
+    CGDirectDisplayID source = CGDisplayMirrorsDisplay(displayID);
+    return source != kCGNullDirectDisplay && ![self isVirtualDisplayID:source];
 }
 
 - (NSString *)nameForDisplayID:(CGDirectDisplayID)displayID {
-    NSString *defaultName = CGDisplayIsBuiltin(displayID) ? @"Built-in Display" : @"External Display";
+    for (NSScreen *screen in NSScreen.screens)
+        if (DDScreenDisplayID(screen) == displayID) return screen.localizedName;
 
-    for (NSScreen *screen in NSScreen.screens) {
-        if ([screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue] != displayID) continue;
-        if (screen.localizedName.length) return screen.localizedName;
-    }
-    // Displays without a screen (turned off, or mirroring a forced-HiDPI
-    // virtual display) still have a product name. The built-in's is the
-    // unhelpful "Color LCD", so it keeps the default.
-    if (!CGDisplayIsBuiltin(displayID)) {
-        NSDictionary *info = CFBridgingRelease(CoreDisplay_DisplayCreateInfoDictionary(displayID));
-        NSDictionary *names = info[@"DisplayProductName"];
-        if ([names isKindOfClass:[NSDictionary class]] && names.count > 0) {
-            NSString *name = names[@"en_US"] ?: names.allValues.firstObject;
-            if ([name isKindOfClass:[NSString class]] && name.length) return name;
-        }
-    }
-
-    CFMutableDictionaryRef matching = IOServiceMatching("IODisplayConnect");
-    if (!matching) return defaultName;
-
-    io_iterator_t iter = 0;
-    if (IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) != KERN_SUCCESS) {
-        return defaultName;
-    }
-
-    uint32_t targetVendor = CGDisplayVendorNumber(displayID);
-    uint32_t targetModel  = CGDisplayModelNumber(displayID);
-
-    NSString *result = nil;
-    io_service_t serv;
-    while ((serv = IOIteratorNext(iter)) != 0) {
-        NSDictionary *info = (__bridge_transfer NSDictionary *)
-            IODisplayCreateInfoDictionary(serv, kIODisplayOnlyPreferredName);
-        IOObjectRelease(serv);
-
-        if (!info) continue;
-
-        NSNumber *vendorID  = info[@kDisplayVendorID];
-        NSNumber *productID = info[@kDisplayProductID];
-
-        if (vendorID && productID &&
-            vendorID.unsignedIntValue == targetVendor &&
-            productID.unsignedIntValue == targetModel) {
-
-            NSDictionary *names = info[@kDisplayProductName];
-            if (names.count > 0) result = names.allValues.firstObject;
-            break;
-        }
-    }
-    IOObjectRelease(iter);
-
-    return result ?: defaultName;
+    // A panel mirroring a forced-HiDPI virtual display has no screen but still
+    // has a product name. The built-in's is the unhelpful "Color LCD".
+    if (CGDisplayIsBuiltin(displayID)) return @"Built-in Display";
+    NSDictionary *info = CFBridgingRelease(CoreDisplay_DisplayCreateInfoDictionary(displayID));
+    NSDictionary<NSString *, NSString *> *names = info[@"DisplayProductName"];
+    return names[@"en_US"] ?: names.allValues.firstObject ?: @"External Display";
 }
 
+// A disabled display leaves the online list. One that is online but missing
+// from CGGetActiveDisplayList is on and mirroring another.
 - (NSArray<DDDisplayInfo *> *)allDisplays {
-    NSArray<NSNumber *> *online = DDQueryDisplayList(CGGetOnlineDisplayList);
-    NSSet<NSNumber *> *onlineSet = [NSSet setWithArray:online];
-    NSSet<NSNumber *> *activeSet = [NSSet setWithArray:DDQueryDisplayList(CGGetActiveDisplayList)];
-
     NSMutableArray<DDDisplayInfo *> *result = [NSMutableArray array];
+    BOOL reappeared = NO;
 
-    for (NSNumber *didNum in online) {
+    for (NSNumber *didNum in DDQueryDisplayList(CGGetOnlineDisplayList)) {
         CGDirectDisplayID did = didNum.unsignedIntValue;
         if ([self isVirtualDisplayID:did]) continue;
+        if (self.disabledInfos[didNum]) {
+            [self.disabledInfos removeObjectForKey:didNum];
+            reappeared = YES;
+        }
 
         DDDisplayInfo *info = [[DDDisplayInfo alloc] init];
         info.displayID = did;
         info.name      = [self nameForDisplayID:did];
         info.isBuiltIn = CGDisplayIsBuiltin(did);
-        info.isActive  = [activeSet containsObject:didNum];
-        info.isMain    = CGDisplayIsMain(did);
-
-        if (info.isActive) {
-            CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
-            if (mode) {
-                info.logicalWidth  = CGDisplayModeGetWidth(mode);
-                info.logicalHeight = CGDisplayModeGetHeight(mode);
-                info.pixelWidth    = CGDisplayModeGetPixelWidth(mode);
-                info.pixelHeight   = CGDisplayModeGetPixelHeight(mode);
-                info.refreshRate   = CGDisplayModeGetRefreshRate(mode);
-                info.isHiDPI       = (info.pixelWidth > info.logicalWidth);
-                CGDisplayModeRelease(mode);
-            }
+        info.isActive  = YES;
+        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
+        if (mode) {
+            info.logicalWidth  = CGDisplayModeGetWidth(mode);
+            info.logicalHeight = CGDisplayModeGetHeight(mode);
+            info.pixelWidth    = CGDisplayModeGetPixelWidth(mode);
+            info.pixelHeight   = CGDisplayModeGetPixelHeight(mode);
+            info.refreshRate   = CGDisplayModeGetRefreshRate(mode);
+            info.isHiDPI       = (info.pixelWidth > info.logicalWidth);
+            CGDisplayModeRelease(mode);
         }
-
         [result addObject:info];
     }
 
-    if (self.disabledInfos.count > 0) {
-        NSMutableArray<NSNumber *> *reappeared = [NSMutableArray array];
-        for (NSNumber *idNum in self.disabledInfos) {
-            if ([onlineSet containsObject:idNum]) { [reappeared addObject:idNum]; continue; }
-            [result addObject:self.disabledInfos[idNum]];
-        }
-        if (reappeared.count > 0) {
-            [self.disabledInfos removeObjectsForKeys:reappeared];
-            [self saveDisabledInfos];
-        }
-    }
-
+    if (reappeared) [self saveDisabledInfos];
+    [result addObjectsFromArray:self.disabledInfos.allValues];
     return result;
 }
 
@@ -421,7 +352,7 @@ static NSString *const kDisabledDisplaysKey = @"DDDisabledDisplays";
         m.isCurrent           = (pw == curPW && ph == curPH &&
                                  lw == curLW && lh == curLH &&
                                  flags == curFlags &&
-                                 fabs(hz - curRate) < 1.0);
+                                 fabs(hz - curRate) < 0.01);
 
         [result addObject:m];
     }
@@ -446,128 +377,132 @@ static NSString *const kDisabledDisplaysKey = @"DDDisabledDisplays";
     return nil;
 }
 
+// With no display left, macOS adds a placeholder ("unkn", "virt") of its own.
 - (BOOL)isRealExternal:(CGDirectDisplayID)did {
-    if (CGDisplayIsBuiltin(did)) return NO;
-    if ([self isVirtualDisplayID:did]) return NO;
-    if (CGDisplayVendorNumber(did) == 0) return NO;
-    return YES;
+    uint32_t vendor = CGDisplayVendorNumber(did);
+    return !CGDisplayIsBuiltin(did) && ![self isVirtualDisplayID:did] && vendor != 0 && vendor != 'unkn';
 }
 
-- (BOOL)hasExternalDisplay {
-    for (NSNumber *didNum in DDQueryDisplayList(CGGetOnlineDisplayList)) {
-        if ([self isRealExternal:didNum.unsignedIntValue]) return YES;
-    }
+- (NSArray<NSNumber *> *)externalDisplays {
+    NSMutableArray<NSNumber *> *externals = [NSMutableArray array];
+    for (NSNumber *didNum in DDQueryDisplayList(CGGetOnlineDisplayList))
+        if ([self isRealExternal:didNum.unsignedIntValue]) [externals addObject:didNum];
+    return externals;
+}
+
+- (BOOL)hasAwakeExternalDisplay {
+    for (NSNumber *didNum in [self externalDisplays])
+        if (!CGDisplayIsAsleep(didNum.unsignedIntValue)) return YES;
     return NO;
 }
 
-- (BOOL)recoverStrandedBuiltIn {
-    DDDisplayInfo *builtIn = [self builtInDisplay];
-    if (!builtIn || builtIn.isActive) return NO;
-    for (NSNumber *didNum in DDQueryDisplayList(CGGetActiveDisplayList)) {
-        CGDirectDisplayID did = didNum.unsignedIntValue;
-        if (![self isRealExternal:did]) continue;
-        if (CGDisplayIsAsleep(did)) continue;
-        return NO;
+static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
+    CGSize best = CGSizeZero;
+    CFArrayRef modes = ddCopyAllModes(displayID);
+    for (CFIndex i = 0; modes && i < CFArrayGetCount(modes); i++) {
+        CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+        CGFloat width = CGDisplayModeGetPixelWidth(mode), height = CGDisplayModeGetPixelHeight(mode);
+        if (width != CGDisplayModeGetWidth(mode) || height != CGDisplayModeGetHeight(mode)) continue;
+        if (width > best.width ||
+            (width == best.width && (tallest ? height > best.height : height < best.height)))
+            best = CGSizeMake(width, height);
     }
-    NSError *error = nil;
-    BOOL ok = [self enableDisplay:builtIn.displayID error:&error];
-    if (ok) NSLog(@"DisplayDeck: failsafe re-enabled the built-in display (no real external present)");
-    else NSLog(@"DisplayDeck: failsafe re-enable failed: %@", error);
-    return ok;
-}
-
-- (void)enumerateStandardModesForDisplay:(CGDirectDisplayID)displayID
-                                   block:(void (^)(size_t pw, size_t ph))block {
-    CFArrayRef allModes = ddCopyAllModes(displayID);
-    if (!allModes) return;
-    CFIndex n = CFArrayGetCount(allModes);
-    for (CFIndex i = 0; i < n; i++) {
-        CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(allModes, i);
-        size_t pw = CGDisplayModeGetPixelWidth(m);
-        size_t ph = CGDisplayModeGetPixelHeight(m);
-        if (pw != CGDisplayModeGetWidth(m))  continue;
-        if (ph != CGDisplayModeGetHeight(m)) continue;
-        block(pw, ph);
-    }
-    CFRelease(allModes);
+    if (modes) CFRelease(modes);
+    return best.width > 0 ? best : ddCurrentPixelSize(displayID);
 }
 
 - (CGSize)nativePanelPixelsForDisplay:(CGDirectDisplayID)displayID {
-    __block size_t maxW = 0, maxHAtMaxW = 0;
-    [self enumerateStandardModesForDisplay:displayID block:^(size_t pw, size_t ph) {
-        if (pw > maxW) { maxW = pw; maxHAtMaxW = ph; }
-        else if (pw == maxW && ph > maxHAtMaxW) { maxHAtMaxW = ph; }
-    }];
-    if (maxW == 0 || maxHAtMaxW == 0) return ddCurrentPixelSize(displayID);
-    return CGSizeMake(maxW, maxHAtMaxW);
+    return ddWidestStandardMode(displayID, YES);
 }
 
-- (CGSize)physicalPixelsForDisplay:(CGDirectDisplayID)displayID {
-    NSMutableDictionary<NSNumber *, NSMutableSet<NSNumber *> *> *standardByWidth =
-        [NSMutableDictionary dictionary];
-    __block size_t maxStdW = 0;
-    [self enumerateStandardModesForDisplay:displayID block:^(size_t pw, size_t ph) {
-        NSMutableSet<NSNumber *> *heights = standardByWidth[@(pw)];
-        if (!heights) {
-            heights = [NSMutableSet set];
-            standardByWidth[@(pw)] = heights;
-        }
-        [heights addObject:@(ph)];
-        if (pw > maxStdW) maxStdW = pw;
-    }];
-
-    CGSize result = CGSizeZero;
-    if (maxStdW > 0) {
-        size_t h = SIZE_MAX;
-        for (NSNumber *hh in standardByWidth[@(maxStdW)]) {
-            size_t v = hh.unsignedLongValue;
-            if (v < h) h = v;
-        }
-        result.width  = maxStdW;
-        result.height = h;
-    }
-    if (result.width == 0 || result.height == 0) return ddCurrentPixelSize(displayID);
-    return result;
+// A notched panel offers each width twice, with and without the strip beside
+// the notch.
+- (CGSize)unnotchedPanelPixelsForDisplay:(CGDirectDisplayID)displayID {
+    return ddWidestStandardMode(displayID, NO);
 }
 
 - (BOOL)disableDisplay:(CGDirectDisplayID)displayID error:(NSError **)error {
-    DDDisplayInfo *captured = nil;
-    for (DDDisplayInfo *d in [self allDisplays]) {
-        if (d.displayID == displayID) { captured = d; break; }
+    DDDisplayInfo *info = nil;
+    for (DDDisplayInfo *d in [self allDisplays])
+        if (d.displayID == displayID && d.isActive) info = d;
+    if (!info) {
+        if (error) *error = DDError(@"The display is no longer connected.");
+        return NO;
     }
 
-    BOOL ok = [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
+    if (![self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
         return CGSConfigureDisplayEnabled(config, displayID, false);
-    } error:error];
+    } error:error]) return NO;
 
-    if (ok) {
-        if (!captured) {
-            captured = [[DDDisplayInfo alloc] init];
-            captured.displayID = displayID;
-            captured.name = [self nameForDisplayID:displayID];
-            captured.isBuiltIn = CGDisplayIsBuiltin(displayID);
-        }
-        captured.isActive = NO;
-        self.disabledInfos[@(displayID)] = captured;
-        [self saveDisabledInfos];
-    }
-    return ok;
+    info.isActive = NO;
+    self.disabledInfos[@(displayID)] = info;
+    [self saveDisabledInfos];
+    return YES;
 }
 
-- (BOOL)enableDisplay:(CGDirectDisplayID)displayID error:(NSError **)error {
-    BOOL ok = [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
+- (BOOL)enableDisplay:(CGDirectDisplayID)displayID {
+    [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
         return CGSConfigureDisplayEnabled(config, displayID, true);
-    } error:error];
-    if (ok) {
-        [self.disabledInfos removeObjectForKey:@(displayID)];
-        [self saveDisabledInfos];
+    } error:NULL];
+    // The reported result is not reliable either way, so the display list decides.
+    return [self waitForDisplayOnline:displayID timeout:kDDEnableTimeout];
+}
+
+- (void)recoverBuiltInWithCompletion:(void (^)(BOOL recovered))completion {
+    if (self.recovering) return;
+    self.recovering = YES;
+    [self recoverBuiltInAttempt:0 completion:completion];
+}
+
+- (void)recoverBuiltInAttempt:(NSUInteger)attempt completion:(void (^)(BOOL recovered))completion {
+    static const NSTimeInterval waits[] = { 0, 5, 10 };
+    static const NSUInteger waitCount = sizeof waits / sizeof *waits;
+
+    CGDirectDisplayID displayID = [self builtInDisplay].displayID;
+    BOOL (^stranded)(void) = ^BOOL {
+        DDDisplayInfo *builtIn = [self builtInDisplay];
+        return builtIn && !builtIn.isActive && ![self hasAwakeExternalDisplay];
+    };
+    if (!stranded()) {
+        self.recovering = NO;
+        if (attempt > 0 && [self builtInDisplay].isActive) completion(YES);
+        return;
     }
-    return ok;
+    [self enableDisplay:displayID];
+    if (!stranded()) {
+        self.recovering = NO;
+        completion(YES);
+        return;
+    }
+    if (attempt == waitCount) {
+        self.recovering = NO;
+        DDLog(@"the built-in display did not come back on");
+        completion(NO);
+        return;
+    }
+    // On some Macs, the base M3 MacBooks above all, the panel only comes back
+    // after the displays have been to sleep.
+    if (attempt == 1 && [self externalDisplays].count == 0) [self cycleDisplaySleep];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(waits[attempt] * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ [self recoverBuiltInAttempt:attempt + 1 completion:completion]; });
+}
+
+- (void)cycleDisplaySleep {
+    NSError *error = nil;
+    if (![NSTask launchedTaskWithExecutableURL:[NSURL fileURLWithPath:@"/usr/bin/pmset"]
+                                     arguments:@[@"displaysleepnow"] error:&error terminationHandler:nil]) {
+        DDLog(@"could not put the displays to sleep: %@", error);
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        IOPMAssertionID activity = kIOPMNullAssertionID;
+        IOPMAssertionDeclareUserActivity(CFSTR("DisplayDeck display recovery"), kIOPMUserActiveLocal, &activity);
+    });
 }
 
 - (BOOL)setMode:(DDDisplayMode *)mode forDisplay:(CGDirectDisplayID)displayID error:(NSError **)error {
     if (!mode.modeRef) {
-        if (error) *error = DDError(DDErrorDomain, DDErrorInvalidMode, @"Invalid display mode.");
+        if (error) *error = DDError(@"Invalid display mode.");
         return NO;
     }
 
@@ -576,7 +511,7 @@ static NSString *const kDisabledDisplaysKey = @"DDDisabledDisplays";
     } error:error];
 }
 
-- (CGDisplayModeRef)copyVirtualDisplayModeForVirtual:(CGDirectDisplayID)virtualID
+- (CGDisplayModeRef)copyModeOfVirtual:(CGDirectDisplayID)virtualID
                                          logicalWidth:(size_t)lw
                                         logicalHeight:(size_t)lh CF_RETURNS_RETAINED {
     CFArrayRef modes = ddCopyAllModes(virtualID);
@@ -600,321 +535,150 @@ static NSString *const kDisabledDisplaysKey = @"DDDisabledDisplays";
     return chosen;
 }
 
-- (BOOL)isDisplayIDOnline:(CGDirectDisplayID)vdID {
-    return [DDQueryDisplayList(CGGetOnlineDisplayList) containsObject:@(vdID)];
-}
-
-- (BOOL)waitForVirtualDisplayOnline:(CGDirectDisplayID)vdID timeout:(NSTimeInterval)timeout {
+- (BOOL)waitForDisplayOnline:(CGDirectDisplayID)displayID timeout:(NSTimeInterval)timeout {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
-    while ([deadline compare:[NSDate date]] == NSOrderedDescending) {
-        if ([self isDisplayIDOnline:vdID]) return YES;
-        [[NSRunLoop mainRunLoop]
-            runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-    }
-    return [self isDisplayIDOnline:vdID];
+    while (!CGDisplayIsOnline(displayID) && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    return CGDisplayIsOnline(displayID);
 }
 
-- (SLVirtualDisplay *)ensureSharedVirtualDisplayWithLogicalWidth:(size_t)lw
-                                                          height:(size_t)lh
-                                                     refreshRate:(double)refreshRate
-                                                   sourceDisplay:(CGDirectDisplayID)sourceID
-                                                           error:(NSError **)error {
-    Class ModeC = NSClassFromString(@"SLVirtualDisplayMode");
-    Class SetC  = NSClassFromString(@"SLVirtualDisplaySettings");
-    Class CfgC  = NSClassFromString(@"SLVirtualDisplayConfiguration");
-    Class VDC   = NSClassFromString(@"SLVirtualDisplay");
-    if (!ModeC || !SetC || !CfgC || !VDC) {
-        if (error) *error = DDError(DDErrorDomain, DDErrorRequiresMacOS14,
-            @"SLVirtualDisplay private API not available on this macOS.");
-        return nil;
-    }
+- (SLVirtualDisplay *)createVirtualDisplayAtMode:(DDDisplayMode *)target
+                                   sourceDisplay:(CGDirectDisplayID)sourceID
+                                           error:(NSError **)error {
+    NSError *failure = nil;
+    SLVirtualDisplaySize points = { (uint32_t)target.logicalWidth, (uint32_t)target.logicalHeight };
+    SLVirtualDisplaySize pixels = { points.width * 2, points.height * 2 };
+    SLVirtualDisplayMode *mode = [[NSClassFromString(@"SLVirtualDisplayMode") alloc]
+        initWithSizeInPixels:pixels sizeInPoints:points
+                 refreshRate:(target.refreshRate > 0 ? (float)target.refreshRate : 60.0f) error:&failure];
+    SLVirtualDisplaySettings *settings = !mode ? nil : [[NSClassFromString(@"SLVirtualDisplaySettings") alloc]
+        initWithNativeMode:mode preferredMode:mode optionalModes:@[mode] rotations:0 error:&failure];
+    NSDictionary *info = CFBridgingRelease(CoreDisplay_DisplayCreateInfoDictionary(sourceID));
+    SLVirtualDisplayConfiguration *config = !info ? nil :
+        [NSClassFromString(@"SLVirtualDisplayConfiguration") configurationWithDisplayInfo:info];
 
-    float rate = (refreshRate > 0) ? (float)refreshRate : 60.0f;
-    SLVirtualDisplaySize px  = {(uint32_t)(lw * 2), (uint32_t)(lh * 2)};
-    SLVirtualDisplaySize pts = {(uint32_t)lw,       (uint32_t)lh};
+    SLVirtualDisplay *display = nil;
+    if (settings && config) {
+        // The configuration copies the real panel's size limit, which is below
+        // the 2x framebuffer that has to be rendered here.
+        Ivar limit = class_getInstanceVariable([config class], "_maximumSizeInPixels");
+        if (limit) *(SLVirtualDisplaySize *)((char *)(__bridge void *)config + ivar_getOffset(limit)) = kDDLargestFramebuffer;
+        display = [[NSClassFromString(@"SLVirtualDisplay") alloc] initWithConfiguration:config error:&failure];
+    }
+    if (display && [display applySettings:settings error:&failure] &&
+        display.displayID != kCGNullDirectDisplay) return display;
 
-    NSError *modeErr = nil;
-    SLVirtualDisplayMode *mode = [[ModeC alloc] initWithSizeInPixels:px
-                                                        sizeInPoints:pts
-                                                         refreshRate:rate
-                                                               error:&modeErr];
-    if (!mode) {
-        if (error) *error = DDError(DDErrorDomain, DDErrorVirtualApplyFailed,
-            @"SLVirtualDisplayMode init failed: %@", modeErr.localizedDescription);
-        return nil;
-    }
-
-    NSError *setErr = nil;
-    SLVirtualDisplaySettings *settings = [[SetC alloc]
-        initWithNativeMode:mode
-             preferredMode:mode
-             optionalModes:@[mode]
-                 rotations:0
-                     error:&setErr];
-    if (!settings) {
-        if (error) *error = DDError(DDErrorDomain, DDErrorVirtualApplyFailed,
-            @"SLVirtualDisplaySettings init failed: %@", setErr.localizedDescription);
-        return nil;
-    }
-
-    SLVirtualDisplay *vd = self.sharedVirtualDisplay;
-    if (vd) {
-        NSError *applyErr = nil;
-        if (![vd applySettings:settings error:&applyErr]) {
-            if (error) *error = DDError(DDErrorDomain, DDErrorVirtualApplyFailed,
-                @"applySettings: failed: %@", applyErr.localizedDescription);
-            return nil;
-        }
-        return vd;
-    }
-
-    if (sourceID == kCGNullDirectDisplay) {
-        if (error) *error = DDError(DDErrorDomain, DDErrorVirtualCreateFailed,
-            @"Cannot create shared virtual display without a source panel.");
-        return nil;
-    }
-    CFDictionaryRef info = CoreDisplay_DisplayCreateInfoDictionary(sourceID);
-    if (!info) {
-        if (error) *error = DDError(DDErrorDomain, DDErrorVirtualCreateFailed,
-            @"CoreDisplay returned no info for source panel 0x%X.", sourceID);
-        return nil;
-    }
-    SLVirtualDisplayConfiguration *config =
-        [CfgC configurationWithDisplayInfo:(__bridge NSDictionary *)info];
-    CFRelease(info);
-    if (!config) {
-        if (error) *error = DDError(DDErrorDomain, DDErrorVirtualCreateFailed,
-            @"configurationWithDisplayInfo: returned nil for panel 0x%X.", sourceID);
-        return nil;
-    }
-
-    Ivar maxIvar = class_getInstanceVariable([config class], "_maximumSizeInPixels");
-    if (maxIvar) {
-        ptrdiff_t offset = ivar_getOffset(maxIvar);
-        SLVirtualDisplaySize *slot = (SLVirtualDisplaySize *)
-            ((char *)(__bridge void *)config + offset);
-        slot->width  = 10240;
-        slot->height = 5760;
-    }
-
-    NSError *initErr = nil;
-    vd = [[VDC alloc] initWithConfiguration:config error:&initErr];
-    if (!vd) {
-        if (error) *error = DDError(DDErrorDomain, DDErrorVirtualCreateFailed,
-            @"SLVirtualDisplay init failed: %@", initErr.localizedDescription);
-        return nil;
-    }
-    NSError *applyErr = nil;
-    if (![vd applySettings:settings error:&applyErr]) {
-        if (error) *error = DDError(DDErrorDomain, DDErrorVirtualApplyFailed,
-            @"applySettings: failed on first create: %@", applyErr.localizedDescription);
-        return nil;
-    }
-    if (vd.displayID == kCGNullDirectDisplay) {
-        if (error) *error = DDError(DDErrorDomain, DDErrorVirtualNoDisplayID,
-            @"SLVirtualDisplay has no valid displayID after apply.");
-        return nil;
-    }
-
-    self.sharedVirtualDisplay = vd;
-    return vd;
+    [display destroy];
+    if (error) *error = DDError(@"Could not create the virtual display: %@",
+                                failure.localizedDescription ?: @"not supported by this macOS version");
+    return nil;
 }
 
-- (void)forceHiDPIForDisplay:(CGDirectDisplayID)displayID
-                      atMode:(DDDisplayMode *)targetMode
-                  completion:(DDForceHiDPICompletion)completion {
-    self.applyingForce = YES;
-    __weak __typeof(self) weakSelf = self;
-    DDForceHiDPICompletion deliver = ^(BOOL success, NSError *error) {
-        __strong __typeof(weakSelf) strong = weakSelf;
-        if (strong) strong.applyingForce = NO;
-        if (!completion) return;
-        dispatch_async(dispatch_get_main_queue(), ^{ completion(success, error); });
-    };
-
-    @try {
-
-    if (!NSClassFromString(@"SLVirtualDisplay")) {
-        deliver(NO, DDError(DDErrorDomain, DDErrorRequiresMacOS14,
-                                @"Force HiDPI requires macOS 14 or later."));
-        return;
-    }
-    if (self.forcedPhysical == displayID) {
-        deliver(NO, DDError(DDErrorDomain, DDErrorAlreadyForced,
-                                @"HiDPI is already being forced for this display."));
-        return;
-    }
-    if (self.forcedPhysical != kCGNullDirectDisplay) {
-        deliver(NO, DDError(DDErrorDomain, DDErrorAlreadyForced,
-            @"Another display is already forced. Stop it first - this version "
-            @"supports one forced display at a time (one CGVirtualDisplay per "
-            @"process is an OS-level limit)."));
-        return;
+- (BOOL)forceHiDPIForDisplay:(CGDirectDisplayID)displayID
+                      atMode:(DDDisplayMode *)mode
+                       error:(NSError **)error {
+    if (self.applyingForce || self.forcedPhysical != kCGNullDirectDisplay) {
+        if (error) *error = DDError(@"HiDPI is already forced on a display. Stop it first: macOS allows one at a time.");
+        return NO;
     }
     if (!CGDisplayIsActive(displayID)) {
-        deliver(NO, DDError(DDErrorDomain, DDErrorNotForced,
-                                @"Cannot force HiDPI on an inactive display."));
-        return;
+        if (error) *error = DDError(@"HiDPI cannot be forced on a display that is off or mirrored.");
+        return NO;
     }
-    CGRect preForceBounds = CGDisplayBounds(displayID);
 
+    self.applyingForce = YES;
+    BOOL ok = NO;
+    @try {
+        ok = [self mirrorDisplay:displayID ontoVirtualAtMode:mode error:error];
+    } @finally {
+        if (!ok) [self destroyVirtualDisplay];
+        self.applyingForce = NO;
+    }
+    return ok;
+}
+
+- (BOOL)mirrorDisplay:(CGDirectDisplayID)displayID
+    ontoVirtualAtMode:(DDDisplayMode *)target
+                error:(NSError **)error {
+    CGRect bounds = CGDisplayBounds(displayID);
     NSMutableDictionary<NSNumber *, NSValue *> *topology = [NSMutableDictionary dictionary];
-    for (NSNumber *didNum in DDQueryDisplayList(CGGetActiveDisplayList)) {
-        CGDirectDisplayID did = didNum.unsignedIntValue;
-        if ([self isVirtualDisplayID:did]) continue;
-        CGRect b = CGDisplayBounds(did);
-        topology[didNum] = [NSValue valueWithPoint:NSMakePoint(b.origin.x, b.origin.y)];
+    for (NSNumber *didNum in DDQueryDisplayList(CGGetActiveDisplayList))
+        topology[didNum] = [NSValue valueWithPoint:CGDisplayBounds(didNum.unsignedIntValue).origin];
+    DDDisplayMode *previous = [[DDDisplayMode alloc] init];
+    CGDisplayModeRef current = CGDisplayCopyDisplayMode(displayID);
+    previous.modeRef = current;
+    if (current) CGDisplayModeRelease(current);
+
+    self.virtualDisplay = [self createVirtualDisplayAtMode:target sourceDisplay:displayID error:error];
+    if (!self.virtualDisplay) return NO;
+    CGDirectDisplayID virtualID = self.virtualDisplay.displayID;
+    if (![self waitForDisplayOnline:virtualID timeout:kDDVirtualOnlineTimeout]) {
+        if (error) *error = DDError(@"The virtual display did not come online.");
+        return NO;
     }
 
-    size_t targetLogicalWidth = 0, targetLogicalHeight = 0;
-    if (targetMode) {
-        targetLogicalWidth  = targetMode.logicalWidth;
-        targetLogicalHeight = targetMode.logicalHeight;
-    } else {
-        CGDisplayModeRef curMode = CGDisplayCopyDisplayMode(displayID);
-        if (!curMode) {
-            deliver(NO, DDError(DDErrorDomain, DDErrorReadCurrentModeFailed,
-                                    @"Could not read current display mode."));
-            return;
-        }
-        targetLogicalWidth  = CGDisplayModeGetWidth(curMode);
-        targetLogicalHeight = CGDisplayModeGetHeight(curMode);
-        CGDisplayModeRelease(curMode);
-    }
-
-    DDDisplayMode *preForce = nil;
-    for (DDDisplayMode *m in [self modesForDisplay:displayID]) {
-        if (m.isCurrent) { preForce = m; break; }
-    }
-
-    double targetRate = (targetMode && targetMode.refreshRate > 0)
-        ? targetMode.refreshRate : 0.0;
-    if (targetRate == 0.0) {
-        CGDisplayModeRef cur = CGDisplayCopyDisplayMode(displayID);
-        targetRate = CGDisplayModeGetRefreshRate(cur);
-        CGDisplayModeRelease(cur);
-    }
-
-    NSError *vdErr = nil;
-    SLVirtualDisplay *vd = [self ensureSharedVirtualDisplayWithLogicalWidth:targetLogicalWidth
-                                                                     height:targetLogicalHeight
-                                                                refreshRate:targetRate
-                                                              sourceDisplay:displayID
-                                                                      error:&vdErr];
-    if (!vd) { [self destroySharedVirtualDisplay]; deliver(NO, vdErr); return; }
-    CGDirectDisplayID virtualID = vd.displayID;
-
-    if (![self waitForVirtualDisplayOnline:virtualID timeout:kDDVirtualOnlineTimeout]) {
-        [self destroySharedVirtualDisplay];
-        deliver(NO, DDError(DDErrorDomain, DDErrorVirtualCreateFailed,
-                                @"Virtual display did not appear online."));
-        return;
-    }
-
-    int32_t parkedX = (int32_t)(preForceBounds.origin.x + preForceBounds.size.width);
-    int32_t parkedY = (int32_t)preForceBounds.origin.y;
     [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
-        return CGConfigureDisplayOrigin(config, virtualID, parkedX, parkedY);
+        return CGConfigureDisplayOrigin(config, virtualID, (int32_t)CGRectGetMaxX(bounds), (int32_t)bounds.origin.y);
     } error:NULL];
 
     if (!CGDisplayIsActive(displayID)) {
-        [self destroySharedVirtualDisplay];
-        deliver(NO, DDError(DDErrorDomain, DDErrorNotForced,
-                                @"Target display disconnected before the force could be applied."));
-        return;
+        if (error) *error = DDError(@"The display disconnected before HiDPI could be forced.");
+        return NO;
     }
-
-    NSError *mirrorError = nil;
-    BOOL mirrored = [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
+    if (![self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
         return CGConfigureDisplayMirrorOfDisplay(config, displayID, virtualID);
-    } error:&mirrorError];
-    if (!mirrored) { [self destroySharedVirtualDisplay]; deliver(NO, mirrorError); return; }
+    } error:error]) return NO;
 
-    CGDisplayModeRef virtualMode = [self copyVirtualDisplayModeForVirtual:virtualID
-                                                              logicalWidth:targetLogicalWidth
-                                                             logicalHeight:targetLogicalHeight];
-    if (virtualMode) {
-        NSError *pinErr = nil;
-        BOOL pinned = [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
-            return CGConfigureDisplayWithDisplayMode(config, virtualID, virtualMode, NULL);
-        } error:&pinErr];
-        if (!pinned) {
-            NSLog(@"DisplayDeck: Warning: could not pin virtual mode to %zu\u00D7%zu: %@",
-                  targetLogicalWidth, targetLogicalHeight, pinErr);
-        }
-        CGDisplayModeRelease(virtualMode);
-    }
-
-    CGDisplayModeRef liveMode = CGDisplayCopyDisplayMode(virtualID);
-    BOOL logicalOK = NO;
-    if (liveMode) {
-        logicalOK = (CGDisplayModeGetWidth(liveMode)  == targetLogicalWidth &&
-                     CGDisplayModeGetHeight(liveMode) == targetLogicalHeight);
-        CGDisplayModeRelease(liveMode);
-    }
-    if (!logicalOK) {
-        [self unmirrorDisplay:displayID];
-        if (preForce && preForce.modeRef) {
-            [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
-                return CGConfigureDisplayWithDisplayMode(config, displayID,
-                                                         preForce.modeRef, NULL);
-            } error:NULL];
-        }
-        [self destroySharedVirtualDisplay];
-        deliver(NO, DDError(DDErrorDomain, DDErrorVirtualApplyFailed,
-            @"Could not pin the virtual display to the requested logical size - "
-            @"pointer coordinates would misalign. Force aborted."));
-        return;
+    [self pinVirtual:virtualID toMode:target];
+    if (![self virtual:virtualID isAtMode:target]) {
+        [self releasePanel:displayID mode:previous topology:topology error:NULL];
+        if (error) *error = DDError(@"The virtual display did not accept the requested size, so the pointer would be misaligned.");
+        return NO;
     }
 
     [self matchGammaFromDisplay:displayID toDisplay:virtualID];
-
-    NSArray<NSNumber *> *online = DDQueryDisplayList(CGGetOnlineDisplayList);
-    NSError *topoErr = nil;
-    BOOL topoOk = [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
-        return [self layoutVirtual:virtualID atOrigin:preForceBounds.origin
-                          physical:displayID online:online toConfig:config];
-    } error:&topoErr];
-    if (!topoOk) {
-        NSLog(@"DisplayDeck: Warning: cursor-topology alignment failed: %@", topoErr);
-    }
+    [self layoutVirtual:virtualID atOrigin:bounds.origin physical:displayID];
 
     self.forcedPhysical   = displayID;
-    self.forcedTarget     = targetMode ?: preForce;
-    self.preForceMode     = preForce;
+    self.forcedTarget     = target;
+    self.preForceMode     = previous;
     self.preForceTopology = topology;
-
-    NSLog(@"DisplayDeck: Forced HiDPI for display 0x%X at %zu\u00D7%zu via virtual 0x%X",
-          displayID, targetLogicalWidth, targetLogicalHeight, virtualID);
-    deliver(YES, nil);
-
-    } @finally {
-        self.applyingForce = NO;
-    }
-}
-
-- (BOOL)matchGammaFromDisplay:(CGDirectDisplayID)source toDisplay:(CGDirectDisplayID)target {
-    enum { kGammaCapacity = 256 };
-    CGGammaValue red[kGammaCapacity], green[kGammaCapacity], blue[kGammaCapacity];
-    uint32_t sampleCount = 0;
-
-    CGError err = CGGetDisplayTransferByTable(source, kGammaCapacity,
-                                              red, green, blue, &sampleCount);
-    if (err != kCGErrorSuccess || sampleCount == 0) {
-        NSLog(@"DisplayDeck: gamma read from 0x%X failed (%d)", source, err);
-        return NO;
-    }
-
-    err = CGSetDisplayTransferByTable(target, sampleCount, red, green, blue);
-    if (err != kCGErrorSuccess) {
-        NSLog(@"DisplayDeck: gamma write to 0x%X failed (%d)", target, err);
-        return NO;
-    }
+    DDLog(@"forced HiDPI on display 0x%X at %zu x %zu through virtual display 0x%X",
+          displayID, target.logicalWidth, target.logicalHeight, virtualID);
     return YES;
 }
 
+- (void)pinVirtual:(CGDirectDisplayID)virtualID toMode:(DDDisplayMode *)target {
+    CGDisplayModeRef mode = [self copyModeOfVirtual:virtualID
+                                       logicalWidth:target.logicalWidth logicalHeight:target.logicalHeight];
+    if (!mode) return;
+    [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
+        return CGConfigureDisplayWithDisplayMode(config, virtualID, mode, NULL);
+    } error:NULL];
+    CGDisplayModeRelease(mode);
+}
+
+- (BOOL)virtual:(CGDirectDisplayID)virtualID isAtMode:(DDDisplayMode *)target {
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(virtualID);
+    if (!mode) return NO;
+    BOOL matches = CGDisplayModeGetWidth(mode) == target.logicalWidth &&
+                   CGDisplayModeGetHeight(mode) == target.logicalHeight;
+    CGDisplayModeRelease(mode);
+    return matches;
+}
+
+- (void)matchGammaFromDisplay:(CGDirectDisplayID)source toDisplay:(CGDirectDisplayID)target {
+    enum { kGammaCapacity = 256 };
+    CGGammaValue red[kGammaCapacity], green[kGammaCapacity], blue[kGammaCapacity];
+    uint32_t count = 0;
+    CGError err = CGGetDisplayTransferByTable(source, kGammaCapacity, red, green, blue, &count);
+    if (err == kCGErrorSuccess) err = CGSetDisplayTransferByTable(target, count, red, green, blue);
+    if (err != kCGErrorSuccess) DDLog(@"could not copy gamma from 0x%X to 0x%X (CGError %d)", source, target, err);
+}
+
 - (NSArray<DDDisplayMode *> *)forceHiDPIOptionsForDisplay:(CGDirectDisplayID)displayID {
-    CGSize physical = [self physicalPixelsForDisplay:displayID];
+    if (!NSClassFromString(@"SLVirtualDisplay")) return @[];
+    CGSize physical = [self unnotchedPanelPixelsForDisplay:displayID];
     if (physical.width <= 0 || physical.height <= 0) return @[];
     double panelAspect = physical.width / physical.height;
 
@@ -939,6 +703,7 @@ static NSString *const kDisabledDisplaysKey = @"DDDisabledDisplays";
     for (DDDisplayMode *m in panelModes) {
         if (m.isHiDPI) continue;
         if (!aspectMatches((double)m.pixelWidth, (double)m.pixelHeight)) continue;
+        if (m.logicalWidth * 2 > kDDLargestFramebuffer.width || m.logicalHeight * 2 > kDDLargestFramebuffer.height) continue;
         NSString *logKey = [NSString stringWithFormat:@"%zu_%zu",
                             m.logicalWidth, m.logicalHeight];
         if ([redundantLogical containsObject:logKey]) continue;
@@ -973,8 +738,6 @@ static NSString *const kDisabledDisplaysKey = @"DDDisabledDisplays";
         synth.logicalWidth  = lw;
         synth.logicalHeight = lh;
         synth.refreshRate   = currentRate;
-        synth.isHiDPI       = NO;
-        synth.modeRef       = NULL;
         [options addObject:synth];
         [seenLogical addObject:logKey];
     }
@@ -995,105 +758,59 @@ static NSString *const kDisabledDisplaysKey = @"DDDisabledDisplays";
     return (self.forcedPhysical == displayID) ? self.forcedTarget : nil;
 }
 
-- (CGError)layoutVirtual:(CGDirectDisplayID)virtualID
-                atOrigin:(CGPoint)origin
-                physical:(CGDirectDisplayID)physical
-                  online:(NSArray<NSNumber *> *)online
-                toConfig:(CGDisplayConfigRef)config {
-    CGError e = CGConfigureDisplayOrigin(config, virtualID,
-                                         (int32_t)origin.x, (int32_t)origin.y);
-    if (e != kCGErrorSuccess) return e;
-    int32_t x = (int32_t)(origin.x + CGDisplayBounds(virtualID).size.width);
-    int32_t y = (int32_t)origin.y;
-    for (NSNumber *didNum in online) {
-        CGDirectDisplayID other = didNum.unsignedIntValue;
-        if (other == physical) continue;
-        if (other == virtualID) continue;
-        if ([self isVirtualDisplayID:other]) continue;
-        if (!CGDisplayIsActive(other)) continue;
-        e = CGConfigureDisplayOrigin(config, other, x, y);
-        if (e != kCGErrorSuccess) return e;
-        x += (int32_t)CGDisplayBounds(other).size.width;
-    }
-    return kCGErrorSuccess;
+- (BOOL)layoutVirtual:(CGDirectDisplayID)virtualID
+             atOrigin:(CGPoint)origin
+             physical:(CGDirectDisplayID)physical {
+    return [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
+        int32_t x = (int32_t)origin.x, y = (int32_t)origin.y;
+        CGError e = CGConfigureDisplayOrigin(config, virtualID, x, y);
+        x += (int32_t)CGDisplayBounds(virtualID).size.width;
+        for (NSNumber *didNum in DDQueryDisplayList(CGGetActiveDisplayList)) {
+            CGDirectDisplayID other = didNum.unsignedIntValue;
+            if (e != kCGErrorSuccess) return e;
+            if (other == physical || other == virtualID) continue;
+            e = CGConfigureDisplayOrigin(config, other, x, y);
+            x += (int32_t)CGDisplayBounds(other).size.width;
+        }
+        return e;
+    } error:NULL];
 }
 
-- (CGError)teardownForcedDisplay:(CGDirectDisplayID)did
-                    preForceMode:(DDDisplayMode *)pre
-                        topology:(NSDictionary<NSNumber *, NSValue *> *)topology
-                     restoreMode:(BOOL)restoreMode
-                        toConfig:(CGDisplayConfigRef)config {
-    CGError e = CGConfigureDisplayMirrorOfDisplay(config, did, kCGNullDirectDisplay);
-    if (restoreMode) {
-        if (e != kCGErrorSuccess) return e;
-        if (pre && pre.modeRef) {
-            e = CGConfigureDisplayWithDisplayMode(config, did, pre.modeRef, NULL);
-            if (e != kCGErrorSuccess) return e;
-        }
-    }
-    return [self restoreTopology:topology toConfig:config];
+- (BOOL)releasePanel:(CGDirectDisplayID)panel
+                mode:(DDDisplayMode *)mode
+            topology:(NSDictionary<NSNumber *, NSValue *> *)topology
+               error:(NSError **)error {
+    return [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
+        CGError e = CGConfigureDisplayMirrorOfDisplay(config, panel, kCGNullDirectDisplay);
+        if (e == kCGErrorSuccess && mode.modeRef)
+            e = CGConfigureDisplayWithDisplayMode(config, panel, mode.modeRef, NULL);
+        return e == kCGErrorSuccess ? [self restoreTopology:topology toConfig:config] : e;
+    } error:error];
 }
 
 - (CGError)restoreTopology:(NSDictionary<NSNumber *, NSValue *> *)topology
                   toConfig:(CGDisplayConfigRef)config {
-    if (topology.count == 0) return kCGErrorSuccess;
-
     int32_t rightmost = 0;
-    BOOL haveRightmost = NO;
-    for (NSNumber *didNum in topology) {
-        NSPoint p = [topology[didNum] pointValue];
-        CGRect b = CGDisplayBounds(didNum.unsignedIntValue);
-        int32_t right = (int32_t)(p.x + b.size.width);
-        if (!haveRightmost || right > rightmost) {
-            rightmost = right;
-            haveRightmost = YES;
-        }
-    }
-    int32_t parkX = haveRightmost ? rightmost + 256 : 0;
-
     for (NSNumber *didNum in topology) {
         CGDirectDisplayID did = didNum.unsignedIntValue;
-        if (!CGDisplayIsActive(did)) continue;
-        NSPoint p = [topology[didNum] pointValue];
-        CGError e = CGConfigureDisplayOrigin(config, did, (int32_t)p.x, (int32_t)p.y);
+        if (!CGDisplayIsOnline(did)) continue;
+        CGPoint origin = topology[didNum].pointValue;
+        CGError e = CGConfigureDisplayOrigin(config, did, (int32_t)origin.x, (int32_t)origin.y);
         if (e != kCGErrorSuccess) return e;
+        rightmost = MAX(rightmost, (int32_t)(origin.x + CGDisplayBounds(did).size.width));
     }
-
-    SLVirtualDisplay *vd = self.sharedVirtualDisplay;
-    if (vd) {
-        CGError e = CGConfigureDisplayOrigin(config, vd.displayID, parkX, 0);
-        if (e != kCGErrorSuccess) return e;
-    }
-
-    return kCGErrorSuccess;
+    if (!self.virtualDisplay) return kCGErrorSuccess;
+    return CGConfigureDisplayOrigin(config, self.virtualDisplay.displayID, rightmost + 256, 0);
 }
 
 - (BOOL)stopForcedHiDPIForDisplay:(CGDirectDisplayID)displayID error:(NSError **)error {
     if (self.forcedPhysical != displayID) {
-        if (error) *error = DDError(DDErrorDomain, DDErrorNotForced,
-                                        @"HiDPI is not being forced for this display.");
+        if (error) *error = DDError(@"HiDPI is not being forced for this display.");
         return NO;
     }
-
-    DDDisplayMode *pre                                     = self.preForceMode;
-    NSDictionary<NSNumber *, NSValue *> *topology          = self.preForceTopology;
-
-    NSError *err = nil;
-    BOOL ok = [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
-        return [self teardownForcedDisplay:displayID preForceMode:pre topology:topology
-                               restoreMode:YES toConfig:config];
-    } error:&err];
-
-    if (!ok) {
-        NSLog(@"DisplayDeck: Warning: stop transaction failed on 0x%X: %@",
-              displayID, err);
-    }
-
-    [self clearForceState];
-
-    [self destroySharedVirtualDisplay];
-
-    NSLog(@"DisplayDeck: Stopped forced HiDPI for display 0x%X", displayID);
+    BOOL ok = [self releasePanel:displayID mode:self.preForceMode topology:self.preForceTopology error:error];
+    [self destroyVirtualDisplay];
+    DDLog(@"stopped forcing HiDPI on display 0x%X", displayID);
     return ok;
 }
 
@@ -1101,164 +818,79 @@ static NSString *const kDisabledDisplaysKey = @"DDDisabledDisplays";
     return self.forcedPhysical == displayID;
 }
 
-- (void)cleanUpAllVirtualDisplays {
-    if (self.forcedPhysical != kCGNullDirectDisplay) {
-        CGDirectDisplayID did                              = self.forcedPhysical;
-        DDDisplayMode *pre                                 = self.preForceMode;
-        NSDictionary<NSNumber *, NSValue *> *topology      = self.preForceTopology;
-        [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
-            return [self teardownForcedDisplay:did preForceMode:pre topology:topology
-                                   restoreMode:YES toConfig:config];
-        } error:NULL];
-
-        [self clearForceState];
-    }
-
-    [self destroySharedVirtualDisplay];
+- (void)stopAnyForcedHiDPI {
+    if (self.forcedPhysical != kCGNullDirectDisplay)
+        [self stopForcedHiDPIForDisplay:self.forcedPhysical error:NULL];
 }
 
-- (void)destroySharedVirtualDisplay {
-    if (!self.sharedVirtualDisplay) return;
-    SLVirtualDisplay *vd = self.sharedVirtualDisplay;
-    self.sharedVirtualDisplay = nil;
-    [vd destroy];
-
+- (void)destroyVirtualDisplay {
+    self.forcedPhysical   = kCGNullDirectDisplay;
+    self.forcedTarget     = nil;
+    self.preForceMode     = nil;
+    self.preForceTopology = nil;
+    if (!self.virtualDisplay) return;
+    [self.virtualDisplay destroy];
+    self.virtualDisplay = nil;
     [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
         (void)config;
         return kCGErrorSuccess;
     } error:NULL];
-
-    NSLog(@"DisplayDeck: Released shared virtual display.");
 }
 
 - (void)realignForcedDisplay {
-    if (self.forcedPhysical == kCGNullDirectDisplay) return;
-    if (self.realignInFlight) return;
     CGDirectDisplayID physical = self.forcedPhysical;
-    if (!CGDisplayIsActive(physical)) return;
+    if (physical == kCGNullDirectDisplay || !CGDisplayIsActive(physical)) return;
 
-    SLVirtualDisplay *vd = self.sharedVirtualDisplay;
-    if (!vd) return;
-    CGDirectDisplayID virtualID = vd.displayID;
-    self.realignInFlight = YES;
+    CGDirectDisplayID virtualID = self.virtualDisplay.displayID;
+    CGPoint origin = self.preForceTopology[@(physical)].pointValue;
+    BOOL mirrorOK = (CGDisplayMirrorsDisplay(physical) == virtualID);
+    BOOL modeOK = [self virtual:virtualID isAtMode:self.forcedTarget];
+    BOOL topologyOK = CGPointEqualToPoint(CGDisplayBounds(virtualID).origin, origin);
+    if (mirrorOK && modeOK && topologyOK) return;
 
-    @try {
-        BOOL mirrorOK = (CGDisplayMirrorsDisplay(physical) == virtualID);
-
-        DDDisplayMode *target = self.forcedTarget;
-        BOOL modeOK = YES;
-        if (target) {
-            CGDisplayModeRef curV = CGDisplayCopyDisplayMode(virtualID);
-            if (curV) {
-                modeOK = (CGDisplayModeGetWidth(curV)  == target.logicalWidth &&
-                          CGDisplayModeGetHeight(curV) == target.logicalHeight);
-                CGDisplayModeRelease(curV);
-            } else {
-                modeOK = NO;
-            }
-        }
-
-        NSValue *physOriginV = self.preForceTopology[@(physical)];
-        CGPoint physOrigin = physOriginV ? [physOriginV pointValue] : CGPointZero;
-        CGRect vb = CGDisplayBounds(virtualID);
-        BOOL topoOK = (vb.origin.x == physOrigin.x && vb.origin.y == physOrigin.y);
-
-        if (mirrorOK && modeOK && topoOK) return;
-
-        NSLog(@"DisplayDeck: Realigning forced display after reconfig "
-              @"(mirror=%d mode=%d topology=%d).", mirrorOK, modeOK, topoOK);
-
-        if (!mirrorOK) {
-            [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
-                return CGConfigureDisplayMirrorOfDisplay(config, physical, virtualID);
-            } error:NULL];
-        }
-
-        if (!modeOK && target) {
-            CGDisplayModeRef vmode = [self copyVirtualDisplayModeForVirtual:virtualID
-                                                               logicalWidth:target.logicalWidth
-                                                              logicalHeight:target.logicalHeight];
-            if (vmode) {
-                [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
-                    return CGConfigureDisplayWithDisplayMode(config, virtualID, vmode, NULL);
-                } error:NULL];
-                CGDisplayModeRelease(vmode);
-            }
-        }
-
-        if (!topoOK) {
-            NSArray<NSNumber *> *online = DDQueryDisplayList(CGGetOnlineDisplayList);
-            [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
-                return [self layoutVirtual:virtualID atOrigin:physOrigin
-                                  physical:physical online:online toConfig:config];
-            } error:NULL];
-        }
-    } @finally {
-        self.realignInFlight = NO;
+    DDLog(@"realigning the forced display (mirror=%d mode=%d topology=%d)", mirrorOK, modeOK, topologyOK);
+    if (!mirrorOK) {
+        [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
+            return CGConfigureDisplayMirrorOfDisplay(config, physical, virtualID);
+        } error:NULL];
     }
+    if (!modeOK) [self pinVirtual:virtualID toMode:self.forcedTarget];
+    if (!topologyOK) [self layoutVirtual:virtualID atOrigin:origin physical:physical];
 }
 
 - (void)pruneStaleVirtualDisplays {
-    if (self.forcedPhysical == kCGNullDirectDisplay) return;
-
-    NSSet<NSNumber *> *onlineSet = [NSSet setWithArray:DDQueryDisplayList(CGGetOnlineDisplayList)];
-    if ([onlineSet containsObject:@(self.forcedPhysical)]) return;
-
-    CGDirectDisplayID did = self.forcedPhysical;
+    if (self.forcedPhysical == kCGNullDirectDisplay || CGDisplayIsOnline(self.forcedPhysical)) return;
+    DDLog(@"forced display 0x%X disconnected", self.forcedPhysical);
     NSDictionary<NSNumber *, NSValue *> *topology = self.preForceTopology;
-    NSLog(@"DisplayDeck: Forced display 0x%X disconnected, clearing force state.", did);
-
     [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
-        return [self teardownForcedDisplay:did preForceMode:nil topology:topology
-                               restoreMode:NO toConfig:config];
+        return [self restoreTopology:topology toConfig:config];
     } error:NULL];
-
-    [self clearForceState];
-    [self destroySharedVirtualDisplay];
+    [self destroyVirtualDisplay];
 }
 
 - (void)startMonitoringWithChangeHandler:(DisplayChangeBlock)handler {
-    if (self.monitoring) [self stopMonitoring];
     self.changeHandler = handler;
-    self.monitoring = YES;
-
-    CGDisplayRegisterReconfigurationCallback(displayReconfigCallback,
-                                              (__bridge void *)self);
-
-    [[NSNotificationCenter defaultCenter]
-        addObserver:self
-           selector:@selector(screenParametersChanged:)
-               name:NSApplicationDidChangeScreenParametersNotification
-             object:nil];
+    CGDisplayRegisterReconfigurationCallback(displayReconfigCallback, (__bridge void *)self);
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenParametersChanged:)
+        name:NSApplicationDidChangeScreenParametersNotification object:nil];
 }
 
 - (void)screenParametersChanged:(NSNotification *)notification {
     (void)notification;
-    [self scheduleChangeNotification];
+    [self scheduleChangeNotificationAfter:kDDCoalesceInterval];
 }
 
-- (void)scheduleChangeNotification {
-    NSInteger token = ++self.coalesceToken;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                 (int64_t)(kDDCoalesceInterval * NSEC_PER_SEC)),
+// Requests are merged into one at the latest time asked for.
+- (void)scheduleChangeNotificationAfter:(NSTimeInterval)delay {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    self.changeDue = MAX(self.changeDue, now + delay);
+    NSInteger token = ++self.changeToken;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((self.changeDue - now) * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        if (token != self.coalesceToken) return;
-        if (self.applyingForce) {
-            [self scheduleChangeNotification];
-            return;
-        }
-        if (self.changeHandler) self.changeHandler();
+        if (token != self.changeToken) return;
+        if (self.applyingForce) [self scheduleChangeNotificationAfter:kDDCoalesceInterval];
+        else                    self.changeHandler();
     });
-}
-
-- (void)stopMonitoring {
-    if (!self.monitoring) return;
-    CGDisplayRemoveReconfigurationCallback(displayReconfigCallback,
-                                            (__bridge void *)self);
-    [[NSNotificationCenter defaultCenter] removeObserver:self
-        name:NSApplicationDidChangeScreenParametersNotification object:nil];
-    self.changeHandler = nil;
-    self.monitoring = NO;
 }
 
 @end

@@ -1,39 +1,34 @@
 #import "ColorTemperature.h"
 #import "DDUtil.h"
+#import "DisplayStore.h"
 #include <math.h>
 
-static NSString *const kWarmthKey = @"DDWarmth";
-static NSString *const kContrastKey = @"DDContrast";
-static NSString *const kAutoKey   = @"DDWarmthAuto";
+static NSString *const kAutoKey = @"DDWarmthAuto";
 static const double kNeutralKelvin = 6500.0;
 static const double kWarmestKelvin = 3400.0;
 static const float  kNightDefault = 0.6f;
 enum { kRampSize = 256 };
 
-static float nightRamp(void) {
-    NSDateComponents *c = [[NSCalendar currentCalendar]
-        components:NSCalendarUnitHour | NSCalendarUnitMinute fromDate:[NSDate date]];
-    double h = c.hour + c.minute / 60.0;
-    if (h >= 20.0 || h < 6.0)       return 1.0f;
-    if (h >= 18.0 && h < 20.0)      return (float)((h - 18.0) / 2.0);
-    if (h >= 6.0  && h < 8.0)       return (float)(1.0 - (h - 6.0) / 2.0);
-    return 0.0f;
-}
-
-static void ddColorReconfig(CGDirectDisplayID, CGDisplayChangeSummaryFlags, void *);
-
 @interface ColorTemperature ()
-@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *warmths;
-@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *contrasts;
-@property (nonatomic, strong) NSTimer *timer;
-@property (nonatomic) float lastRamp;
+@property (nonatomic, strong) DisplayStore *warmths;
+@property (nonatomic, strong) DisplayStore *contrasts;
 @property (nonatomic, strong) NSSet<NSNumber *> *ramped;
-- (void)reapply;
-- (void)reassert;
-- (float)effectiveWarmthForDisplay:(CGDirectDisplayID)displayID;
 @end
 
 @implementation ColorTemperature
+
++ (float)nightStrengthAtHour:(double)hour {
+    if (hour < 6.0 || hour >= 20.0) return 1.0f;
+    if (hour < 8.0)                 return (float)(1.0 - (hour - 6.0) / 2.0);
+    if (hour < 18.0)                return 0.0f;
+    return (float)((hour - 18.0) / 2.0);
+}
+
+static float nightStrengthNow(void) {
+    NSDateComponents *now = [NSCalendar.currentCalendar
+        components:NSCalendarUnitHour | NSCalendarUnitMinute fromDate:NSDate.date];
+    return [ColorTemperature nightStrengthAtHour:now.hour + now.minute / 60.0];
+}
 
 + (instancetype)shared {
     static ColorTemperature *instance;
@@ -45,34 +40,11 @@ static void ddColorReconfig(CGDirectDisplayID, CGDisplayChangeSummaryFlags, void
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _warmths = DDLoadNumberMap(kWarmthKey);
-        _contrasts = DDLoadNumberMap(kContrastKey);
-        _lastRamp = -1.0f;
-
-        _timer = [NSTimer scheduledTimerWithTimeInterval:60 target:self
-                    selector:@selector(tick) userInfo:nil repeats:YES];
-
-        CGDisplayRegisterReconfigurationCallback(ddColorReconfig, (__bridge void *)self);
+        _warmths = [[DisplayStore alloc] initWithDefaultsKey:@"DDWarmth"];
+        _contrasts = [[DisplayStore alloc] initWithDefaultsKey:@"DDContrast"];
+        [NSTimer scheduledTimerWithTimeInterval:60 target:self selector:@selector(reapply) userInfo:nil repeats:YES];
     }
     return self;
-}
-
-static void ddColorReconfig(CGDirectDisplayID d, CGDisplayChangeSummaryFlags flags, void *ctx) {
-    (void)d;
-    if (flags & kCGDisplayBeginConfigurationFlag) return;
-    ColorTemperature *self = (__bridge ColorTemperature *)ctx;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ [self reassert]; });
-}
-
-- (void)tick {
-    float r = self.autoEnabled ? nightRamp() : -1.0f;
-    if (fabsf(r - self.lastRamp) >= 0.005f) {
-        self.lastRamp = r;
-        [self reapply];
-    } else {
-        [self reassert];
-    }
 }
 
 - (BOOL)autoEnabled {
@@ -82,7 +54,6 @@ static void ddColorReconfig(CGDirectDisplayID d, CGDisplayChangeSummaryFlags fla
 
 - (void)setAutoEnabled:(BOOL)autoEnabled {
     [[NSUserDefaults standardUserDefaults] setBool:autoEnabled forKey:kAutoKey];
-    self.lastRamp = -1.0f;
     [self reapply];
 }
 
@@ -122,70 +93,49 @@ static void temperatureGains(double kelvin, double *r, double *g, double *b) {
 }
 
 - (float)effectiveWarmthForDisplay:(CGDirectDisplayID)displayID {
-    float slider = self.warmths[@(displayID)] ? self.warmths[@(displayID)].floatValue : 0.0f;
-    if (!self.autoEnabled) return slider;
-    float peak = slider > 0.001f ? slider : kNightDefault;
-    return peak * nightRamp();
+    float warmth = [self warmthForDisplay:displayID];
+    if (!self.autoEnabled) return warmth;
+    return (warmth > 0 ? warmth : kNightDefault) * nightStrengthNow();
 }
 
 - (float)warmthForDisplay:(CGDirectDisplayID)displayID {
-    return self.warmths[@(displayID)] ? self.warmths[@(displayID)].floatValue : 0.0f;
+    return [self.warmths valueForDisplay:displayID].floatValue;
 }
 
 - (float)contrastForDisplay:(CGDirectDisplayID)displayID {
-    return self.contrasts[@(displayID)].floatValue;
-}
-
-- (void)setContrast:(float)contrast forDisplay:(CGDirectDisplayID)displayID {
-    if (contrast <= 0.001f) [self.contrasts removeObjectForKey:@(displayID)];
-    else                    self.contrasts[@(displayID)] = @(contrast);
-    DDSaveNumberMap(self.contrasts, kContrastKey);
-    [self reapply];
-}
-
-- (BOOL)needsRampForDisplay:(CGDirectDisplayID)displayID {
-    return [self effectiveWarmthForDisplay:displayID] > 0.001f ||
-           [self contrastForDisplay:displayID] > 0.001f;
-}
-
-- (void)persist {
-    DDSaveNumberMap(self.warmths, kWarmthKey);
+    return [self.contrasts valueForDisplay:displayID].floatValue;
 }
 
 - (void)setWarmth:(float)warmth forDisplay:(CGDirectDisplayID)displayID {
-    if (warmth <= 0.001f) [self.warmths removeObjectForKey:@(displayID)];
-    else                  self.warmths[@(displayID)] = @(warmth);
-    [self persist];
-    self.lastRamp = -1.0f;
+    [self.warmths setValue:warmth > 0.001f ? @(warmth) : nil forDisplay:displayID];
+    [self reapply];
+}
+
+- (void)setContrast:(float)contrast forDisplay:(CGDirectDisplayID)displayID {
+    [self.contrasts setValue:contrast > 0.001f ? @(contrast) : nil forDisplay:displayID];
     [self reapply];
 }
 
 - (void)reapply {
-    self.lastRamp = self.autoEnabled ? nightRamp() : -1.0f;
+    NSSet<NSNumber *> *online = [NSSet setWithArray:DDQueryDisplayList(CGGetOnlineDisplayList)];
+    NSSet<NSNumber *> *wanted = [online objectsPassingTest:^BOOL(NSNumber *did, BOOL *stop) {
+        (void)stop;
+        return [self effectiveWarmthForDisplay:did.unsignedIntValue] > 0.001f ||
+               [self contrastForDisplay:did.unsignedIntValue] > 0.001f;
+    }];
+
     // Restoring resets every display to its profile, which flashes. Only do it
     // when a display that had a ramp no longer wants one.
-    NSSet<NSNumber *> *wanted = [self displaysNeedingRamp];
-    if (!self.ramped || ![self.ramped isSubsetOfSet:wanted]) CGDisplayRestoreColorSyncSettings();
-    [self reassert];
-}
+    NSMutableSet<NSNumber *> *finished = [self.ramped mutableCopy];
+    [finished intersectSet:online];
+    [finished minusSet:wanted];
+    if (!self.ramped || finished.count) CGDisplayRestoreColorSyncSettings();
 
-// Settings belong to the physical panel; while HiDPI is forced the active
-// display is a virtual one the panel mirrors.
-- (NSSet<NSNumber *> *)displaysNeedingRamp {
-    NSMutableSet<NSNumber *> *out = [NSMutableSet set];
-    for (NSNumber *d in DDQueryDisplayList(CGGetActiveDisplayList))
-        if ([self needsRampForDisplay:DDPanelDisplay(d.unsignedIntValue)]) [out addObject:d];
-    return out;
-}
-
-- (void)reassert {
-    NSSet<NSNumber *> *wanted = [self displaysNeedingRamp];
-    for (NSNumber *d in wanted) {
-        CGDirectDisplayID panel = DDPanelDisplay(d.unsignedIntValue);
+    for (NSNumber *did in wanted) {
+        CGDirectDisplayID display = did.unsignedIntValue;
         CGGammaValue r[kRampSize], g[kRampSize], b[kRampSize];
-        [self fillRampForDisplay:panel red:r green:g blue:b];
-        CGSetDisplayTransferByTable(d.unsignedIntValue, kRampSize, r, g, b);
-        if (panel != d.unsignedIntValue) CGSetDisplayTransferByTable(panel, kRampSize, r, g, b);
+        [self fillRampForDisplay:display red:r green:g blue:b];
+        CGSetDisplayTransferByTable(display, kRampSize, r, g, b);
     }
     self.ramped = wanted;
 }

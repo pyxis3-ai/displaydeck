@@ -1,0 +1,17 @@
+#!/bin/sh
+listening=$(ss -Hltn 2>/dev/null | awk '{print $4}' | sed 's/.*://')
+[ -z "$listening" ] && listening=$(netstat -tln 2>/dev/null | awk '{print $4}' | sed 's/.*://')
+while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+        restrict*permitlisten*)
+            ports=$(printf '%s\n' "$line" | grep -oE 'permitlisten="[0-9]+"' | grep -oE '[0-9]+')
+            ssh=$(printf '%s\n' "$ports" | sed -n 1p)
+            vnc=$(printf '%s\n' "$ports" | sed -n 2p)
+            name=$(printf '%s\n' "$line" | awk '{ $1="";$2="";$3=""; sub(/^ +/,""); print }' \
+                   | sed 's/^displaydeck[-_]remote[-_]//; s/^displaydeck[-_]//')
+            online=0
+            for p in $listening; do [ "$p" = "$ssh" ] && online=1 && break; done
+            [ -n "$ssh" ] && printf '%s\t%s\t%s\t%s\n' "$name" "$ssh" "$vnc" "$online"
+            ;;
+    esac
+done < "$HOME/.ssh/authorized_keys"

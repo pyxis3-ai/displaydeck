@@ -1,4 +1,8 @@
 #import "AppDelegate.h"
+#import "MenuGlyphs.h"
+#import "MenuRows.h"
+#import "DDSession.h"
+#import "DDUtil.h"
 #import "DisplayManager.h"
 #import "Brightness.h"
 #import "HiDPIInjector.h"
@@ -11,402 +15,176 @@
 #import "ColorTemperature.h"
 #import "Sharpen.h"
 #import "Dithering.h"
+#import "TextSmoothing.h"
 #import "Caffeine.h"
 #import <ServiceManagement/ServiceManagement.h>
 #import <UserNotifications/UserNotifications.h>
-#import <objc/runtime.h>
-#import <Carbon/Carbon.h>
 
-static void DDRequestLogout(void) {
-    const char *bundleID = "com.apple.loginwindow";
-    AEAddressDesc target = { typeNull, NULL };
-    if (AECreateDesc(typeApplicationBundleID, bundleID, strlen(bundleID), &target) != noErr) return;
-    AppleEvent event = { typeNull, NULL };
-    AppleEvent reply = { typeNull, NULL };
-    if (AECreateAppleEvent(kCoreEventClass, kAEReallyLogOut, &target,
-                           kAutoGenerateReturnID, kAnyTransactionID, &event) == noErr) {
-        AESendMessage(&event, &reply, kAENoReply, kAEDefaultTimeout);
-        AEDisposeDesc(&event);
-        AEDisposeDesc(&reply);
-    }
-    AEDisposeDesc(&target);
+static NSString *const kAutoManage        = @"AutoManageBuiltIn";
+static NSString *const kShowNotifications = @"ShowNotifications";
+static NSString *const kConfirmDisable    = @"ConfirmBeforeDisable";
+static NSString *const kShowResolutions   = @"ShowResolutions";
+static NSString *const kDisableDithering  = @"DisableDithering";
+static NSString *const kDidSetupLogin     = @"DidSetupLoginItem";
+static NSString *const kForcedHiDPI       = @"ForcedHiDPI";
+static NSString *const kSnapShortcuts     = @"WindowSnapShortcuts";
+static NSString *const kSnapDrag          = @"WindowSnapDrag";
+
+static NSString *const kAutoManageNotifID = @"auto-manage";
+static NSString *const kLargerSizesHint   = @"Larger sizes = more space, softer text";
+static const CGFloat kModeTabs[] = { 112, 184 };
+
+static NSString *sizeString(size_t width, size_t height) {
+    return [NSString stringWithFormat:@"%zu \u00D7 %zu", width, height];
 }
 
-static NSString * const kAutoManage        = @"AutoManageBuiltIn";
-static NSString * const kShowNotifications = @"ShowNotifications";
-static NSString * const kConfirmDisable    = @"ConfirmBeforeDisable";
-static NSString * const kShowResolutions   = @"ShowResolutions";
-static NSString * const kFrostedBlur        = @"FrostedBlur";
-static NSString * const kTransparencyEnabled = @"TransparencyEnabled";
-static NSString * const kDisableDithering = @"DisableDithering";
-static NSString * const kTextSmoothingLevel = @"TextSmoothingLevel";
-static NSString * const kSharpenEnabled = @"SharpenEnabled";
-static NSString * const kSharpenAuto    = @"SharpenAuto";
-static NSString * const kSharpenShader  = @"SharpenShader";
-static NSString * const kSharpenShaderOnBattery = @"SharpenShaderOnBattery";
-static NSString * const kDidSetupLogin      = @"DidSetupLoginItem";
-static NSString * const kForcedHiDPI        = @"ForcedHiDPI";
-static NSString * const kSnapShortcuts      = @"WindowSnapShortcuts";
-static NSString * const kSnapDrag           = @"WindowSnapDrag";
-
-static NSString * const kAutoManageNotifID = @"auto-manage";
-
-static const CGFloat kModeTabType = 112;
-static const CGFloat kModeTabRate = 184;
-
-static const CGFloat kSliderRowWidth = 150;
-static NSString *const kLargerSizesHint = @"Larger sizes = more space, softer text";
-static const NSInteger kSliderItemTag = 0x51D5;
-static const CGFloat kAccessoryWidth = 18;
-static const CGFloat kRowEdgeInset = 14;
-// Where macOS draws its own submenu arrow, so the rows built here match it.
-static const CGFloat kSubmenuArrowInset = 20;
-static const CGFloat kRowHeight = 24;
-static const void *kDDPctLabelKey = &kDDPctLabelKey;
-
-static NSString *ddRateString(double hz, NSString *fallback) {
-    return hz > 0 ? [NSString stringWithFormat:@"%.0fHz", hz] : fallback;
-}
-
-static NSString *ddLogicalString(size_t w, size_t h) {
-    return [NSString stringWithFormat:@"%zu \u00D7 %zu", w, h];
-}
-
-static NSImage *ddSymbol(NSString *name) {
-    NSImageSymbolConfiguration *cfg =
-        [NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightRegular];
-    NSImage *img = [[NSImage imageWithSystemSymbolName:name accessibilityDescription:nil]
-                    imageWithSymbolConfiguration:cfg];
-    img.template = YES;
-    return img;
-}
-
-// The same weight and size as the arrow macOS draws on a submenu item.
-static NSImage *ddSubmenuArrow(void) {
-    NSImageSymbolConfiguration *cfg =
-        [NSImageSymbolConfiguration configurationWithPointSize:10 weight:NSFontWeightBold];
-    NSImage *img = [[NSImage imageWithSystemSymbolName:@"chevron.right" accessibilityDescription:nil]
-                    imageWithSymbolConfiguration:cfg];
-    img.template = YES;
-    return img;
-}
-
-// macOS 27 hides menu item images unless each item opts in.
-static void ddShowMenuImages(NSMenu *menu) {
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
-    if (@available(macOS 27.0, *)) {
-        for (NSMenuItem *item in menu.itemArray) {
-            if (item.image) item.preferredImageVisibility = NSMenuItemImageVisibilityVisible;
-            if (item.submenu) ddShowMenuImages(item.submenu);
-        }
-    }
-#else
-    (void)menu;
-#endif
-}
-
-static BOOL ddTextSmoothingLevelsIgnored(void) {
-    return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27;
-}
-
-static NSImage *ddTintedSymbol(NSString *name, NSColor *color) {
-    NSImageSymbolConfiguration *cfg = [[NSImageSymbolConfiguration
-        configurationWithPointSize:12 weight:NSFontWeightSemibold]
-        configurationByApplyingConfiguration:
-            [NSImageSymbolConfiguration configurationWithPaletteColors:@[color]]];
-    return [[NSImage imageWithSystemSymbolName:name accessibilityDescription:nil]
-            imageWithSymbolConfiguration:cfg];
-}
-
-static const NSSize kDDGlyphSize = { 24, 16 };
-
-static NSRect ddGlyphScreen(NSRect dst) {
-    NSRect screen = NSInsetRect(dst, 1.5, 1.5);
-    NSBezierPath *bg = [NSBezierPath bezierPathWithRoundedRect:screen xRadius:2.5 yRadius:2.5];
-    [[NSColor colorWithWhite:0 alpha:0.30] set];
-    [bg fill];
-    bg.lineWidth = 1.0;
-    [[NSColor colorWithWhite:0 alpha:0.55] set];
-    [bg stroke];
-    return screen;
-}
-
-static NSRect ddGlyphRect(NSRect screen, CGRect r) {
-    return NSMakeRect(screen.origin.x + r.origin.x * screen.size.width,
-                      screen.origin.y + r.origin.y * screen.size.height,
-                      r.size.width  * screen.size.width,
-                      r.size.height * screen.size.height);
-}
-
-static NSBezierPath *ddGlyphTile(NSRect screen, CGRect r) {
-    return [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(ddGlyphRect(screen, r), 0.75, 0.75)
-                                           xRadius:1.5 yRadius:1.5];
-}
-
-static NSImage *ddSnapGlyph(CGRect r) {
-
-    NSImage *img = [NSImage imageWithSize:kDDGlyphSize flipped:NO
-                            drawingHandler:^BOOL(NSRect dst) {
-        NSRect screen = ddGlyphScreen(dst);
-        [[NSColor colorWithWhite:0 alpha:1.0] set];
-        [ddGlyphTile(screen, r) fill];
-        return YES;
+static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
+    NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
+    NSMutableArray<NSTextTab *> *tabs = [NSMutableArray array];
+    for (size_t i = 0; i < sizeof kModeTabs / sizeof *kModeTabs; i++)
+        [tabs addObject:[[NSTextTab alloc] initWithType:NSLeftTabStopType location:kModeTabs[i]]];
+    style.tabStops = tabs;
+    return [[NSAttributedString alloc] initWithString:[values componentsJoinedByString:@"\t"] attributes:@{
+        NSFontAttributeName: bold ? [NSFont boldSystemFontOfSize:12] : [NSFont menuFontOfSize:13],
+        NSParagraphStyleAttributeName: style,
     }];
-    img.template = YES;
-    return img;
 }
 
-static NSImage *ddGlyphSymbol(NSString *name) {
-    NSImage *sym = ddSymbol(name);
-    NSImage *img = [NSImage imageWithSize:kDDGlyphSize flipped:NO
-                            drawingHandler:^BOOL(NSRect dst) {
-        NSSize s = sym.size;
-        [sym drawInRect:NSMakeRect(NSMidX(dst) - s.width / 2, NSMidY(dst) - s.height / 2,
-                                   s.width, s.height)];
-        return YES;
-    }];
-    img.template = YES;
-    return img;
-}
-
-static NSImage *ddArrangeGlyph(DDArrange cmd) {
-    if (cmd == DDArrangeCycle)   return ddGlyphSymbol(@"arrow.triangle.2.circlepath");
-    if (cmd == DDArrangeRestore) return ddGlyphSymbol(@"arrow.uturn.backward");
-
-    NSImage *img = [NSImage imageWithSize:kDDGlyphSize flipped:NO
-                            drawingHandler:^BOOL(NSRect dst) {
-        NSRect screen = ddGlyphScreen(dst);
-        [[NSColor colorWithWhite:0 alpha:1.0] set];
-        for (int i = 0; i < 4; i++)
-            [ddGlyphTile(screen, CGRectMake((i % 2) * 0.5, (i / 2) * 0.5, 0.5, 0.5)) fill];
-        if (cmd == DDArrangeGrid) return YES;
-
-        CGRect mainRect = CGRectMake(0.19, 0.19, 0.62, 0.62);
-        [[NSColor colorWithWhite:0 alpha:0.30] set];
-        NSRectFill(ddGlyphRect(screen, mainRect));
-        NSBezierPath *win = ddGlyphTile(screen, mainRect);
-
-        CGFloat dx = cmd == DDArrangeRotateNext ? 1 : cmd == DDArrangeRotatePrev ? -1 : 0;
-        CGFloat dy = cmd == DDArrangePromote ? 1 : 0;
-        if (dx != 0 || dy != 0) {
-            NSPoint c = NSMakePoint(NSMidX(win.bounds), NSMidY(win.bounds));
-            CGFloat tip = 1.75, half = 2.5;
-            [win moveToPoint:NSMakePoint(c.x + dx * tip, c.y + dy * tip)];
-            [win lineToPoint:NSMakePoint(c.x - dx * tip + dy * half, c.y - dy * tip + dx * half)];
-            [win lineToPoint:NSMakePoint(c.x - dx * tip - dy * half, c.y - dy * tip - dx * half)];
-            [win closePath];
-            win.windingRule = NSWindingRuleEvenOdd;
-        }
-        [[NSColor colorWithWhite:0 alpha:1.0] set];
-        [win fill];
-        return YES;
-    }];
-    img.template = YES;
-    return img;
-}
-
-static NSImage *ddSnapGlyphForLayout(DDSnap l) {
-    switch (l) {
-        case DDSnapLeftHalf:       return ddSnapGlyph(CGRectMake(0,      0,   0.5,    1));
-        case DDSnapRightHalf:      return ddSnapGlyph(CGRectMake(0.5,    0,   0.5,    1));
-        case DDSnapTopHalf:        return ddSnapGlyph(CGRectMake(0,    0.5,     1,  0.5));
-        case DDSnapBottomHalf:     return ddSnapGlyph(CGRectMake(0,      0,     1,  0.5));
-        case DDSnapTopLeft:        return ddSnapGlyph(CGRectMake(0,    0.5,   0.5,  0.5));
-        case DDSnapTopRight:       return ddSnapGlyph(CGRectMake(0.5,  0.5,   0.5,  0.5));
-        case DDSnapBottomLeft:     return ddSnapGlyph(CGRectMake(0,      0,   0.5,  0.5));
-        case DDSnapBottomRight:    return ddSnapGlyph(CGRectMake(0.5,    0,   0.5,  0.5));
-        case DDSnapLeftThird:      return ddSnapGlyph(CGRectMake(0,      0, 1.0/3,    1));
-        case DDSnapCenterThird:    return ddSnapGlyph(CGRectMake(1.0/3,  0, 1.0/3,    1));
-        case DDSnapRightThird:     return ddSnapGlyph(CGRectMake(2.0/3,  0, 1.0/3,    1));
-        case DDSnapLeftTwoThirds:  return ddSnapGlyph(CGRectMake(0,      0, 2.0/3,    1));
-        case DDSnapRightTwoThirds: return ddSnapGlyph(CGRectMake(1.0/3,  0, 2.0/3,    1));
-        case DDSnapMaximize:       return ddSnapGlyph(CGRectMake(0,      0,     1,    1));
-        case DDSnapCenter:         return ddSnapGlyph(CGRectMake(0.22, 0.2,  0.56,  0.6));
-        case DDSnapRestore:        return ddGlyphSymbol(@"arrow.uturn.backward");
-    }
-    return nil;
-}
-
-static const void *kDDOffSymKey = &kDDOffSymKey;
-static const void *kDDOnSymKey  = &kDDOnSymKey;
-
-static void ddSetToggle(NSButton *b, BOOL on) {
-    NSString *offSym = objc_getAssociatedObject(b, kDDOffSymKey);
-    NSString *onSym  = objc_getAssociatedObject(b, kDDOnSymKey);
-    b.state = on ? NSControlStateValueOn : NSControlStateValueOff;
-    b.image = ddTintedSymbol(on ? onSym : offSym,
-                             on ? [NSColor controlAccentColor] : [NSColor secondaryLabelColor]);
-}
-
-static NSAttributedString *ddColumns(NSArray<NSString *> *cols, NSArray<NSNumber *> *tabs,
-                                     NSFont *font, NSColor *color) {
-    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
-    NSMutableArray<NSTextTab *> *stops = [NSMutableArray array];
-    for (NSUInteger i = 0; i < tabs.count; i++) {
-        [stops addObject:[[NSTextTab alloc] initWithType:NSLeftTabStopType
-                                                location:tabs[i].doubleValue]];
-    }
-    ps.tabStops = stops;
-    NSMutableDictionary *attrs = [@{ NSFontAttributeName: font,
-                                     NSParagraphStyleAttributeName: ps } mutableCopy];
-    if (color) attrs[NSForegroundColorAttributeName] = color;
-    return [[NSAttributedString alloc]
-            initWithString:[cols componentsJoinedByString:@"\t"] attributes:attrs];
-}
-
-// A menu row that behaves like an ordinary item - highlights under the pointer
-// and runs its action on click - while leaving room for a button at its right.
-@interface DDActionRowView : NSView
-@property (nonatomic, strong) NSImageView *iconView;
-@property (nonatomic, strong) NSTextField *label;
-@property (nonatomic, copy) void (^onClick)(void);
-@property (nonatomic) BOOL hovered;
+// What a resolution item does when it is clicked.
+@interface DDModeChoice : NSObject
+@property (nonatomic) CGDirectDisplayID displayID;
+@property (nonatomic, strong) DDDisplayMode *mode;
 @end
 
-@implementation DDActionRowView
-
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    for (NSTrackingArea *area in self.trackingAreas) [self removeTrackingArea:area];
-    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
-        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
-          owner:self userInfo:nil]];
-}
-
-- (void)setHovered:(BOOL)hovered {
-    _hovered = hovered;
-    self.label.textColor = hovered ? NSColor.selectedMenuItemTextColor : NSColor.labelColor;
-    self.iconView.contentTintColor = hovered ? NSColor.selectedMenuItemTextColor : nil;
-    // Keep the row's button readable on the highlight colour.
-    for (NSView *view in self.subviews) {
-        if (![view isKindOfClass:[NSButton class]]) continue;
-        NSButton *button = (NSButton *)view;
-        BOOL on = (button.state == NSControlStateValueOn);
-        NSString *symbol = objc_getAssociatedObject(button, on ? kDDOnSymKey : kDDOffSymKey);
-        if (!symbol) continue;
-        NSColor *color = hovered ? NSColor.selectedMenuItemTextColor
-                                 : (on ? NSColor.controlAccentColor : NSColor.secondaryLabelColor);
-        button.image = ddTintedSymbol(symbol, color);
-    }
-    self.needsDisplay = YES;
-}
-
-- (void)mouseEntered:(NSEvent *)event { (void)event; self.hovered = YES; }
-- (void)mouseExited:(NSEvent *)event  { (void)event; self.hovered = NO; }
-
-- (void)viewDidMoveToWindow {
-    [super viewDidMoveToWindow];
-    self.hovered = NO;
-}
-
-- (void)drawRect:(NSRect)dirtyRect {
-    (void)dirtyRect;
-    if (!self.hovered) return;
-    [NSColor.selectedContentBackgroundColor setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 5, 0) xRadius:8 yRadius:8] fill];
-}
-
-- (void)mouseUp:(NSEvent *)event {
-    (void)event;
-    [self.enclosingMenuItem.menu cancelTracking];
-    if (self.onClick) self.onClick();
-}
-
+@implementation DDModeChoice
 @end
 
 @interface AppDelegate () <UNUserNotificationCenterDelegate, NSMenuDelegate>
 @property (nonatomic, strong) NSStatusItem *statusItem;
 @property (nonatomic, strong) NSMenu *mainMenu;
+@property (nonatomic) BOOL menuIsOpen;
+@property (nonatomic, weak) NSSwitch *awakeSwitch;
+@property (nonatomic, weak) NSMenu *remoteMenu;
+@property (nonatomic, weak) NSTextField *relayField;
 @property (nonatomic, strong) DisplayManager *displayManager;
 @property (nonatomic) BOOL notificationAuthRequested;
 @property (nonatomic) BOOL forceRestoreTried;
+@property (nonatomic, strong) dispatch_source_t terminationSignal;
 @end
 
 @implementation AppDelegate
 
+#pragma mark - Lifecycle
+
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     (void)notification;
-    [self registerDefaults];
-
-    self.displayManager = [DisplayManager shared];
-
-    [self enableLoginItemOnFirstRun];
-
-    [WindowTransparency shared].frostedBlur = [self pref:kFrostedBlur];
-    [[WindowTransparency shared] ensureBackendLoaded];
-    [[WindowTransparency shared] startLiveUpdates];
-    [[Sharpen shared] reapply];
-    if ([self pref:kDisableDithering]) [Dithering setDisabled:YES];
-    [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceDidWakeNotification
-        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-        (void)note;
-        if ([self pref:kDisableDithering]) [Dithering setDisabled:YES];
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{
+        DDSharpenEnabledKey:      @YES,
+        DDTransparencyEnabledKey: @YES,
+        DDTransparencyBlurKey:    @YES,
+        kShowNotifications:       @YES,
+        kConfirmDisable:          @YES,
+        kShowResolutions:         @YES,
+        kSnapShortcuts:           @YES,
+        kSnapDrag:                @YES,
     }];
-
-    [[ColorTemperature shared] reapply];
-
+    self.displayManager = DisplayManager.shared;
     UNUserNotificationCenter.currentNotificationCenter.delegate = self;
-
-    [[WindowManager shared] setHotkeysEnabled:[self pref:kSnapShortcuts]];
-    [[WindowManager shared] setDragSnapEnabled:[self pref:kSnapDrag]];
-
-    [[RemoteAccess shared] restoreIfEnabled];
-    __weak __typeof(self) weakSelfRA = self;
-    [RemoteAccess shared].onPeersChanged = ^{
-        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelfRA rebuildMenu]; });
-    };
-    [[RemoteAccess shared] refreshPeers];
-
-    [self setupStatusItems];
-    [self rebuildMenu];
+    [self quitCleanlyWhenTerminated];
+    [self enableLoginItemOnFirstRun];
+    [self setupStatusItem];
 
     __weak __typeof(self) weakSelf = self;
-    [self.displayManager startMonitoringWithChangeHandler:^{
-        __strong __typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf) return;
-        [strongSelf.displayManager pruneStaleVirtualDisplays];
-        [strongSelf.displayManager realignForcedDisplay];
-        [[Brightness shared] invalidateServiceCache];
-        [[BrightnessBooster shared] reapply];
-        [[ColorTemperature shared] reapply];
-        if ([strongSelf pref:kDisableDithering]) [Dithering setDisabled:YES];
-        [strongSelf rebuildMenu];
-        [strongSelf performAutoDisableIfNeeded];
-        [strongSelf performAutoReenableIfNeeded];
-        [strongSelf.displayManager recoverStrandedBuiltIn];
-        [strongSelf restoreForcedHiDPIIfNeeded];
-    }];
+    WindowTransparency.shared.onChange = ^{ [weakSelf refreshOpenMenu]; };
+    WindowTransparency.shared.onFailure = ^(NSString *message) {
+        [weakSelf postNotification:@"Transparency" body:message];
+    };
+    [WindowTransparency.shared loadBackend];
+    [WindowTransparency.shared startLiveUpdates];
+    [Sharpen.shared reapply];
+    [ColorTemperature.shared reapply];
+    [WindowManager.shared setHotkeysEnabled:DDPreference(kSnapShortcuts)];
+    [WindowManager.shared setDragSnapEnabled:DDPreference(kSnapDrag)];
 
-    [self.displayManager recoverStrandedBuiltIn];
-    [self performAutoDisableIfNeeded];
-    [self restoreForcedHiDPIIfNeeded];
+    RemoteAccess.shared.onChange = ^{ [weakSelf refreshRemoteMenu]; };
+    RemoteAccess.shared.onFailure = ^(NSString *message) {
+        [weakSelf postNotification:@"Remote Access" body:message];
+    };
+    [RemoteAccess.shared restoreIfEnabled];
+    [RemoteAccess.shared refreshPeers];
+
+    [self.displayManager startMonitoringWithChangeHandler:^{ [weakSelf displaysChanged]; }];
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(didWake:)
+                                                           name:NSWorkspaceDidWakeNotification object:nil];
+    [self settleDisplays];
 }
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
     (void)notification;
-    [[ColorTemperature shared] restoreAll];
-    [[WindowPiP shared] restoreAll];
-    [[WindowTransparency shared] restoreWindowsForQuit];
-    if ([self pref:kDisableDithering]) [Dithering setDisabled:NO];
-    [[RemoteAccess shared] shutdown];
-    [self.displayManager cleanUpAllVirtualDisplays];
-    [self.displayManager stopMonitoring];
+    [ColorTemperature.shared restoreAll];
+    [WindowPiP.shared restoreAll];
+    [WindowTransparency.shared restoreWindowsForQuit];
+    if (DDPreference(kDisableDithering)) [Dithering setDisabled:NO];
+    [RemoteAccess.shared shutdown];
+    [self.displayManager stopAnyForcedHiDPI];
 }
 
-- (void)registerDefaults {
-    [[NSUserDefaults standardUserDefaults] registerDefaults:@{
-        kAutoManage:        @NO,
-        kSharpenEnabled:    @YES,
-        kTextSmoothingLevel: @2,
-        kTransparencyEnabled: @YES,
-        kShowNotifications: @YES,
-        kConfirmDisable:    @YES,
-        kShowResolutions:   @YES,
-        kFrostedBlur:       @YES,
-        kSnapShortcuts:     @YES,
-        kSnapDrag:          @YES,
-    }];
+// `kill` and a Homebrew upgrade send SIGTERM, which by default would leave
+// other apps' windows and the panel the way DisplayDeck changed them.
+- (void)quitCleanlyWhenTerminated {
+    signal(SIGTERM, SIG_IGN);
+    self.terminationSignal = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(self.terminationSignal, ^{ [NSApp terminate:nil]; });
+    dispatch_resume(self.terminationSignal);
 }
+
+- (void)didWake:(NSNotification *)notification {
+    (void)notification;
+    // A monitor unplugged during sleep is only noticed a moment after waking.
+    [self.displayManager scheduleChangeNotificationAfter:2];
+}
+
+- (void)displaysChanged {
+    [self.displayManager pruneStaleVirtualDisplays];
+    [self.displayManager realignForcedDisplay];
+    [Brightness.shared invalidateServiceCache];
+    [BrightnessBooster.shared reapply];
+    [ColorTemperature.shared reapply];
+    [self settleDisplays];
+    [self refreshOpenMenu];
+}
+
+- (void)settleDisplays {
+    if (DDPreference(kDisableDithering)) [Dithering setDisabled:YES];
+    [self disableBuiltInIfWanted];
+    __weak __typeof(self) weakSelf = self;
+    [self.displayManager recoverBuiltInWithCompletion:^(BOOL recovered) {
+        if (recovered)
+            [weakSelf postNotification:@"Built-in Display Re-enabled" body:@"No external monitor detected."
+                            identifier:kAutoManageNotifID];
+        else
+            [weakSelf postNotification:@"Built-in Display Is Still Off"
+                                  body:@"macOS did not turn it back on. Close and open the lid, or log out and back in."
+                            identifier:kAutoManageNotifID];
+    }];
+    [self restoreForcedHiDPIIfNeeded];
+}
+
+- (void)enableLoginItemOnFirstRun {
+    if (DDPreference(kDidSetupLogin)) return;
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:kDidSetupLogin];
+    [self setLoginItemEnabled:YES];
+}
+
+- (void)setLoginItemEnabled:(BOOL)enabled {
+    SMAppService *service = SMAppService.mainAppService;
+    if (enabled == (service.status == SMAppServiceStatusEnabled)) return;
+    NSError *error = nil;
+    if (!(enabled ? [service registerAndReturnError:&error] : [service unregisterAndReturnError:&error]))
+        DDLog(@"could not change Launch at Login: %@", error);
+}
+
+#pragma mark - Telling and asking the user
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
        willPresentNotification:(UNNotification *)notification
@@ -416,1492 +194,638 @@ static NSAttributedString *ddColumns(NSArray<NSString *> *cols, NSArray<NSNumber
 }
 
 - (void)postNotification:(NSString *)title body:(NSString *)body {
-    [self postNotification:title body:body identifier:[NSUUID UUID].UUIDString];
+    [self postNotification:title body:body identifier:NSUUID.UUID.UUIDString];
 }
 
 - (void)postNotification:(NSString *)title body:(NSString *)body identifier:(NSString *)identifier {
-    if (![self pref:kShowNotifications]) return;
+    if (!DDPreference(kShowNotifications)) return;
 
     UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
     content.title = title;
     content.body  = body;
-    content.sound = [UNNotificationSound defaultSound];
+    content.sound = UNNotificationSound.defaultSound;
     UNNotificationRequest *request =
         [UNNotificationRequest requestWithIdentifier:identifier content:content trigger:nil];
-
-    dispatch_block_t deliver = ^{
-        [UNUserNotificationCenter.currentNotificationCenter
-            addNotificationRequest:request withCompletionHandler:nil];
-    };
-
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
     if (self.notificationAuthRequested) {
-        deliver();
+        [center addNotificationRequest:request withCompletionHandler:nil];
         return;
     }
     self.notificationAuthRequested = YES;
-
-    UNAuthorizationOptions opts = UNAuthorizationOptionAlert | UNAuthorizationOptionSound;
-    [UNUserNotificationCenter.currentNotificationCenter
-        requestAuthorizationWithOptions:opts
-                      completionHandler:^(BOOL granted, NSError *error) {
-        if (error) NSLog(@"DisplayDeck: Notification auth error: %@", error);
-        if (granted) dispatch_async(dispatch_get_main_queue(), deliver);
+    [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+                          completionHandler:^(BOOL granted, NSError *error) {
+        if (error) DDLog(@"notifications are not available: %@", error);
+        if (granted) [center addNotificationRequest:request withCompletionHandler:nil];
     }];
 }
 
-- (void)setupStatusItems {
-    self.statusItem = [[NSStatusBar systemStatusBar]
-                       statusItemWithLength:NSVariableStatusItemLength];
-    self.statusItem.button.toolTip =
-        @"DisplayDeck - click to keep awake, right-click for the menu";
+- (BOOL)ask:(NSString *)question info:(NSString *)info style:(NSAlertStyle)style
+     action:(NSString *)action cancel:(NSString *)cancel {
+    [NSApp activate];
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = question;
+    alert.informativeText = info;
+    alert.alertStyle = style;
+    [alert addButtonWithTitle:action];
+    [alert addButtonWithTitle:cancel];
+    return [alert runModal] == NSAlertFirstButtonReturn;
+}
 
-    self.mainMenu = [[NSMenu alloc] init];
-    self.mainMenu.autoenablesItems = NO;
+- (void)logOut {
+    NSError *error = nil;
+    if (DDLogOut(&error)) return;
+    DDLog(@"could not log out: %@", error);
+    [self postNotification:@"Could Not Log Out" body:error.localizedDescription];
+}
+
+- (void)offerRestartWithMessage:(NSString *)message {
+    if (![self ask:message info:@"The change applies only after a restart. Would you like to restart now?"
+             style:NSAlertStyleInformational action:@"Restart Now" cancel:@"Later"]) return;
+    NSError *error = nil;
+    if (DDRestart(&error)) return;
+    DDLog(@"could not restart: %@", error);
+    [self postNotification:@"Could Not Restart" body:error.localizedDescription];
+}
+
+#pragma mark - Status item and menu
+
+- (void)setupStatusItem {
+    self.statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    NSStatusBarButton *button = self.statusItem.button;
+    button.toolTip = @"DisplayDeck - click to keep awake, right-click for the menu";
+    button.imageScaling = NSImageScaleProportionallyDown;
+    button.target = self;
+    button.action = @selector(statusItemClicked:);
+    [button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+
+    self.mainMenu = [self makeMenu];
     // Wide enough that every slider keeps a usable length.
     self.mainMenu.minimumWidth = 320;
     self.mainMenu.delegate = self;
 
-    self.statusItem.button.target = self;
-    self.statusItem.button.action = @selector(statusItemClicked:);
-    [self.statusItem.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
-
     __weak __typeof(self) weakSelf = self;
-    [Caffeine shared].onChange = ^{ [weakSelf updateStatusIcon]; };
+    Caffeine.shared.onChange = ^{
+        [weakSelf updateStatusIcon];
+        weakSelf.awakeSwitch.state = Caffeine.shared.active ? NSControlStateValueOn : NSControlStateValueOff;
+    };
     [self updateStatusIcon];
 }
 
 - (void)updateStatusIcon {
-    BOOL awake = [Caffeine shared].active;
-    NSString *symbolName = awake ? @"mug.fill" : @"mug";
-    NSImage *icon = [NSImage imageWithSystemSymbolName:symbolName
+    NSImage *icon = [NSImage imageWithSystemSymbolName:Caffeine.shared.active ? @"mug.fill" : @"mug"
                               accessibilityDescription:@"DisplayDeck"];
-    [icon setTemplate:YES];
-
-    CGFloat h = round([NSStatusBar systemStatusBar].thickness * 0.58);
-    h = MAX(15, MIN(18, h));
-    NSSize s = icon.size;
-    if (s.height > 0) icon.size = NSMakeSize(round(s.width * h / s.height), h);
-
-    NSStatusBarButton *button = self.statusItem.button;
-    button.image = icon;
-    button.imageScaling = NSImageScaleProportionallyDown;
+    icon.template = YES;
+    CGFloat height = MAX(15, MIN(18, round(NSStatusBar.systemStatusBar.thickness * 0.58)));
+    icon.size = NSMakeSize(round(icon.size.width * height / icon.size.height), height);
+    self.statusItem.button.image = icon;
 }
 
 - (void)statusItemClicked:(id)sender {
     (void)sender;
-    NSEvent *e = NSApp.currentEvent;
-    BOOL menuClick = (e.type == NSEventTypeRightMouseUp) ||
-                     (e.type == NSEventTypeLeftMouseUp &&
-                      (e.modifierFlags & NSEventModifierFlagControl));
-    if (menuClick) {
-        // Let the status item open it, so it lands wherever macOS puts
-        // menu-bar menus and the icon highlights like every other one.
-        self.statusItem.menu = self.mainMenu;
-        [self.statusItem.button performClick:nil];
-        self.statusItem.menu = nil;
-    } else {
-        [[Caffeine shared] toggle];
-    }
-}
-
-- (void)rebuildMenu {
-    [self populateMainMenu:self.mainMenu];
-}
-
-- (void)populateMainMenu:(NSMenu *)menu {
-    [menu removeAllItems];
-
-    [self addKeepAwakeSectionToMenu:menu];
-
-    NSArray<DDDisplayInfo *> *displays = [self.displayManager allDisplays];
-    for (DDDisplayInfo *display in displays) {
-        [self addDisplaySectionToMenu:menu display:display];
-    }
-
-    [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Window"]];
-    [self addWindowSectionToMenu:menu];
-
-    [self addRemoteSectionToMenu:menu];
-
-    [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Transparency"]];
-    [self addTransparencySectionToMenu:menu];
-
-    [menu addItem:[NSMenuItem separatorItem]];
-
-    // macOS 27 draws text the same at every smoothing level; only on and off
-    // differ there.
-    NSButton *logOut = [NSButton buttonWithImage:ddTintedSymbol(@"rectangle.portrait.and.arrow.right", [NSColor secondaryLabelColor])
-                                          target:self action:@selector(logOutToApply:)];
-    logOut.bordered = NO;
-    logOut.toolTip = @"Text Smoothing changes apply after you log back in. Click to log out now.";
-    logOut.translatesAutoresizingMaskIntoConstraints = NO;
-    // macOS 27 draws text the same at every smoothing level, so the levels
-    // submenu is only offered below it.
-    [menu addItem:[self toggleRow:@"Text Smoothing" icon:@"textformat.size"
-                               on:([self currentFontSmoothing] != 0)
-                           action:@selector(fontSmoothingToggled:)
-                          submenu:(ddTextSmoothingLevelsIgnored() ? nil : [self textSmoothingLevelsMenu])
-                        accessory:logOut]];
-
-    NSMenuItem *settingsItem = [[NSMenuItem alloc]
-        initWithTitle:@"Settings" action:nil keyEquivalent:@""];
-    settingsItem.image = ddSymbol(@"gearshape");
-    NSMenu *settingsMenu = [[NSMenu alloc] init];
-    settingsMenu.autoenablesItems = NO;
-    settingsMenu.delegate = self;
-    settingsItem.submenu = settingsMenu;
-    [menu addItem:settingsItem];
-
-    [menu addItem:[NSMenuItem separatorItem]];
-    NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"Quit"
-        action:@selector(terminate:) keyEquivalent:@"q"];
-    quit.target = NSApp;
-    quit.image = ddSymbol(@"power");
-    [menu addItem:quit];
-
-    ddShowMenuImages(menu);
-    [self sizeSliderRowsInMenu:menu];
-}
-
-- (void)addKeepAwakeSectionToMenu:(NSMenu *)menu {
-    Caffeine *caf = [Caffeine shared];
-
-    NSMenu *m = [[NSMenu alloc] init];
-    m.autoenablesItems = NO;
-    if (caf.active && caf.expiry) {
-        NSDateFormatter *df = [[NSDateFormatter alloc] init];
-        df.timeStyle = NSDateFormatterShortStyle;
-        df.dateStyle = NSDateFormatterNoStyle;
-        [self addLabelToMenu:m title:
-            [NSString stringWithFormat:@"Awake until %@", [df stringFromDate:caf.expiry]]];
-    }
-    [m addItem:[NSMenuItem sectionHeaderWithTitle:@"Keep Awake For"]];
-    NSArray *durations = @[ @[@"15 minutes", @900], @[@"30 minutes", @1800],
-                            @[@"1 hour", @3600], @[@"2 hours", @7200], @[@"5 hours", @18000] ];
-    for (NSArray *d in durations) {
-        NSMenuItem *di = [[NSMenuItem alloc] initWithTitle:d[0]
-            action:@selector(keepAwakeFor:) keyEquivalent:@""];
-        di.target = self;
-        di.image = ddSymbol(@"timer");
-        di.representedObject = d[1];
-        [m addItem:di];
-    }
-
-    [menu addItem:[self toggleRow:@"Keep Awake" icon:@"mug" on:caf.active
-                           action:@selector(keepAwakeSwitchToggled:) submenu:m]];
-}
-
-- (NSMenuItem *)toggleRow:(NSString *)label icon:(NSString *)symbol
-                       on:(BOOL)on action:(SEL)action submenu:(NSMenu *)submenu {
-    return [self toggleRow:label icon:symbol on:on action:action submenu:submenu accessory:nil];
-}
-
-// A switch row. The switch sits against the right edge, or against the
-// submenu arrow when the row has one.
-- (NSMenuItem *)toggleRow:(NSString *)label icon:(NSString *)symbol
-                       on:(BOOL)on action:(SEL)action submenu:(NSMenu *)submenu
-                accessory:(NSButton *)accessory {
-    NSView *row = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kSliderRowWidth, kRowHeight)];
-
-    NSImageView *icon = [NSImageView imageViewWithImage:ddSymbol(symbol)];
-    icon.imageScaling = NSImageScaleProportionallyDown;
-    icon.translatesAutoresizingMaskIntoConstraints = NO;
-    [row addSubview:icon];
-
-    NSTextField *name = [NSTextField labelWithString:label];
-    name.font = [NSFont menuFontOfSize:13];
-    name.translatesAutoresizingMaskIntoConstraints = NO;
-    [row addSubview:name];
-
-    NSImageView *chevron = [NSImageView imageViewWithImage:ddSubmenuArrow()];
-    chevron.contentTintColor = [NSColor labelColor];
-    chevron.translatesAutoresizingMaskIntoConstraints = NO;
-    chevron.hidden = (submenu == nil);
-    [row addSubview:chevron];
-
-    NSSwitch *sw = [[NSSwitch alloc] init];
-    sw.state = on ? NSControlStateValueOn : NSControlStateValueOff;
-    sw.controlSize = NSControlSizeMini;
-    sw.target = self;
-    sw.action = action;
-    sw.translatesAutoresizingMaskIntoConstraints = NO;
-    [row addSubview:sw];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [row.heightAnchor constraintEqualToConstant:kRowHeight],
-        [icon.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14],
-        [icon.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [icon.widthAnchor constraintEqualToConstant:16],
-        [icon.heightAnchor constraintEqualToConstant:16],
-        [name.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:8],
-        [name.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [chevron.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-kSubmenuArrowInset],
-        [chevron.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        (submenu ? [sw.trailingAnchor constraintEqualToAnchor:chevron.leadingAnchor constant:-9]
-                 : [sw.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-kRowEdgeInset]),
-        [sw.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [sw.leadingAnchor constraintGreaterThanOrEqualToAnchor:name.trailingAnchor constant:10],
-    ]];
-    if (accessory) {
-        [row addSubview:accessory];
-        [NSLayoutConstraint activateConstraints:@[
-            [accessory.trailingAnchor constraintEqualToAnchor:sw.leadingAnchor constant:-8],
-            [accessory.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-            [accessory.widthAnchor constraintEqualToConstant:kAccessoryWidth],
-        ]];
-    }
-
-    row.autoresizingMask = NSViewWidthSizable;
-    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:label action:nil keyEquivalent:@""];
-    item.tag = kSliderItemTag;
-    item.view = row;
-    item.submenu = submenu;
-    return item;
-}
-
-- (void)keepAwakeFor:(NSMenuItem *)sender {
-    [[Caffeine shared] activateForDuration:[sender.representedObject doubleValue]];
-    [self rebuildMenu];
-}
-
-- (void)keepAwakeSwitchToggled:(NSSwitch *)sw {
-    Caffeine *caf = [Caffeine shared];
-    if (sw.state == NSControlStateValueOn) {
-        if (!caf.active) [caf toggle];
-    } else {
-        [caf deactivate];
-    }
-}
-
-- (NSMenuItem *)actionItem:(NSString *)title action:(SEL)action
-                 displayID:(CGDirectDisplayID)did symbol:(NSString *)symbol {
-    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
-    item.target = self;
-    item.representedObject = @(did);
-    if (symbol) item.image = ddSymbol(symbol);
-    return item;
-}
-
-#pragma mark - Window management
-
-- (NSMenuItem *)snapItem:(NSString *)title layout:(DDSnap)layout key:(NSString *)key {
-    NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:title
-                                                action:@selector(snapMenu:) keyEquivalent:key];
-    it.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagOption;
-    it.target = self;
-    it.representedObject = @(layout);
-    it.image = ddSnapGlyphForLayout(layout);
-    return it;
-}
-
-- (NSMenuItem *)arrangeItem:(NSString *)title command:(DDArrange)cmd key:(NSString *)key {
-    NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:title
-                                                action:@selector(arrangeMenu:) keyEquivalent:key];
-    it.keyEquivalentModifierMask =
-        NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift;
-    it.target = self;
-    it.representedObject = @(cmd);
-    it.image = ddArrangeGlyph(cmd);
-    return it;
-}
-
-- (void)addWindowSectionToMenu:(NSMenu *)menu {
-    if (!DDAXTrusted()) {
-        NSMenuItem *grant = [[NSMenuItem alloc]
-            initWithTitle:@"Enable Snapping…"
-                   action:@selector(grantWindowAccess:) keyEquivalent:@""];
-        grant.target = self;
-        grant.image = ddSymbol(@"macwindow.badge.plus");
-        grant.toolTip = @"Grant Accessibility permission to snap windows";
-        [menu addItem:grant];
+    NSEvent *event = NSApp.currentEvent;
+    if (event.type != NSEventTypeRightMouseUp && !(event.modifierFlags & NSEventModifierFlagControl)) {
+        [Caffeine.shared toggle];
         return;
     }
-
-    NSMenuItem *root = [[NSMenuItem alloc] initWithTitle:@"Snap Window"
-                                                  action:nil keyEquivalent:@""];
-    root.image = ddSymbol(@"macwindow.on.rectangle");
-    NSMenu *sm = [[NSMenu alloc] init];
-    sm.autoenablesItems = NO;
-
-    NSString *L = [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey];
-    NSString *R = [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey];
-    NSString *U = [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey];
-    NSString *D = [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey];
-
-    [sm addItem:[self snapItem:@"Left Half"   layout:DDSnapLeftHalf   key:L]];
-    [sm addItem:[self snapItem:@"Right Half"  layout:DDSnapRightHalf  key:R]];
-    [sm addItem:[self snapItem:@"Top Half"    layout:DDSnapTopHalf    key:U]];
-    [sm addItem:[self snapItem:@"Bottom Half" layout:DDSnapBottomHalf key:D]];
-    [sm addItem:[NSMenuItem separatorItem]];
-    [sm addItem:[self snapItem:@"Top Left"     layout:DDSnapTopLeft     key:@"u"]];
-    [sm addItem:[self snapItem:@"Top Right"    layout:DDSnapTopRight    key:@"i"]];
-    [sm addItem:[self snapItem:@"Bottom Left"  layout:DDSnapBottomLeft  key:@"j"]];
-    [sm addItem:[self snapItem:@"Bottom Right" layout:DDSnapBottomRight key:@"k"]];
-    [sm addItem:[NSMenuItem separatorItem]];
-    [sm addItem:[self snapItem:@"Left Third"       layout:DDSnapLeftThird       key:@"d"]];
-    [sm addItem:[self snapItem:@"Center Third"     layout:DDSnapCenterThird     key:@"f"]];
-    [sm addItem:[self snapItem:@"Right Third"      layout:DDSnapRightThird      key:@"g"]];
-    [sm addItem:[self snapItem:@"Left Two-Thirds"  layout:DDSnapLeftTwoThirds   key:@"e"]];
-    [sm addItem:[self snapItem:@"Right Two-Thirds" layout:DDSnapRightTwoThirds  key:@"t"]];
-    [sm addItem:[NSMenuItem separatorItem]];
-    [sm addItem:[self snapItem:@"Maximize" layout:DDSnapMaximize key:@"\r"]];
-    [sm addItem:[self snapItem:@"Center"   layout:DDSnapCenter   key:@"c"]];
-    [sm addItem:[self snapItem:@"Restore"  layout:DDSnapRestore  key:@"z"]];
-    [sm addItem:[NSMenuItem separatorItem]];
-    { NSMenuItem *it = [self checkItemWithTitle:@"Snap by Dragging" key:kSnapDrag]; it.image = ddGlyphSymbol(@"hand.draw"); [sm addItem:it]; }
-    { NSMenuItem *it = [self checkItemWithTitle:@"Keyboard Shortcuts (⌃⌥)" key:kSnapShortcuts]; it.image = ddGlyphSymbol(@"keyboard"); [sm addItem:it]; }
-
-    root.submenu = sm;
-    [menu addItem:root];
-
-    NSMenuItem *aroot = [[NSMenuItem alloc] initWithTitle:@"Arrange Windows"
-                                                   action:nil keyEquivalent:@""];
-    aroot.image = ddSymbol(@"square.grid.2x2");
-    NSMenu *am = [[NSMenu alloc] init];
-    am.autoenablesItems = NO;
-
-    NSString *space = @" ";
-    NSString *ret   = @"\r";
-    NSString *rt    = [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey];
-    NSString *lf    = [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey];
-    [am addItem:[self arrangeItem:@"Grid 2×2"          command:DDArrangeGrid     key:@"g"]];
-    [am addItem:[self arrangeItem:@"Centered over Grid" command:DDArrangeCentered key:@"c"]];
-    [am addItem:[NSMenuItem separatorItem]];
-    [am addItem:[self arrangeItem:@"Cycle Layout"       command:DDArrangeCycle    key:space]];
-    [am addItem:[self arrangeItem:@"Promote to Main"    command:DDArrangePromote  key:ret]];
-    [am addItem:[self arrangeItem:@"Center Next"        command:DDArrangeRotateNext key:rt]];
-    [am addItem:[self arrangeItem:@"Center Previous"    command:DDArrangeRotatePrev key:lf]];
-    [am addItem:[self arrangeItem:@"Restore"            command:DDArrangeRestore  key:@"z"]];
-
-    aroot.submenu = am;
-    [menu addItem:aroot];
-}
-
-- (void)snapMenu:(NSMenuItem *)sender {
-    [[WindowManager shared] snap:(DDSnap)[sender.representedObject integerValue]];
-}
-
-- (void)arrangeMenu:(NSMenuItem *)sender {
-    [[WindowManager shared] arrange:(DDArrange)[sender.representedObject integerValue]];
-}
-
-- (void)grantWindowAccess:(id)sender {
-    (void)sender;
-    DDAXRequestTrust();
-}
-
-#pragma mark - Remote access
-
-- (void)addRemoteSectionToMenu:(NSMenu *)menu {
-    RemoteAccess *ra = [RemoteAccess shared];
-
-    NSMenu *m = [[NSMenu alloc] init];
-    m.autoenablesItems = NO;
-
-    [m addItem:[NSMenuItem sectionHeaderWithTitle:@"Relay"]];
-    NSString *endpoint = ra.isConfigured
-        ? [NSString stringWithFormat:@"%@@%@:%@", ra.relayUser, ra.relayHost, ra.relayPort]
-        : @"";
-    [m addItem:[self relayFieldRow:endpoint placeholder:@"tunnel@host:22"
-                            action:@selector(relayEndpointFieldChanged:)]];
-    NSString *stateText, *stateIcon;
-    if (!ra.isConfigured)    { stateText = @"Set the relay above"; stateIcon = @"exclamationmark.triangle"; }
-    else if (!ra.isEnabled)  { stateText = @"Off";                 stateIcon = @"circle"; }
-    else if (ra.isConnected) { stateText = @"Connected";           stateIcon = @"circle.fill"; }
-    else if (ra.lastError)   { stateText = ra.lastError;           stateIcon = @"exclamationmark.triangle"; }
-    else                     { stateText = @"Connecting…";         stateIcon = @"circle.dotted"; }
-    [self addInfoRow:m title:stateText image:ddSymbol(stateIcon)];
-    if (ra.isConfigured) {
-        [self addInfoRow:m title:[NSString stringWithFormat:@"This Mac, ssh %d, vnc %d", ra.sshPort, ra.vncPort]
-                   image:ddSymbol(@"desktopcomputer")];
-    }
-    NSMenuItem *key = [[NSMenuItem alloc] initWithTitle:@"Copy This Mac's Relay Key"
-        action:@selector(copyRemoteAuthLine:) keyEquivalent:@""];
-    key.target = self; key.image = ddSymbol(@"key");
-    [m addItem:key];
-    NSMenuItem *awake = [[NSMenuItem alloc] initWithTitle:@"Keep Awake While On"
-        action:@selector(keepAwakeRemoteToggled:) keyEquivalent:@""];
-    awake.target = self;
-    awake.image = ddSymbol(@"powersleep");
-    awake.state = ra.keepAwake ? NSControlStateValueOn : NSControlStateValueOff;
-    [m addItem:awake];
-
-    [m addItem:[NSMenuItem sectionHeaderWithTitle:@"Connect to a Mac"]];
-    NSArray<NSDictionary *> *peers = ra.peers;
-    if (peers.count == 0) {
-        [self addInfoRow:m title:@"No Macs found" image:ddSymbol(@"magnifyingglass")];
-    }
-    for (NSDictionary *peer in peers) {
-        BOOL isSelf = [peer[@"self"] boolValue];
-        NSString *name = isSelf ? [NSString stringWithFormat:@"%@ (this Mac)", peer[@"name"]]
-                                : peer[@"name"];
-
-        [self addInfoRow:m title:name
-                   image:ddSymbol([peer[@"online"] boolValue] ? @"circle.fill" : @"circle")];
-        if (isSelf) continue;
-        NSMenuItem *ss = [[NSMenuItem alloc] initWithTitle:@"Screen Share"
-            action:@selector(connectScreenShare:) keyEquivalent:@""];
-        ss.target = self; ss.image = ddSymbol(@"display"); ss.representedObject = peer;
-        [m addItem:ss];
-        NSMenuItem *sh = [[NSMenuItem alloc] initWithTitle:@"SSH"
-            action:@selector(connectSSH:) keyEquivalent:@""];
-        sh.target = self; sh.image = ddSymbol(@"terminal"); sh.representedObject = peer;
-        [m addItem:sh];
-        NSMenuItem *sf = [[NSMenuItem alloc] initWithTitle:@"Files"
-            action:@selector(connectSFTP:) keyEquivalent:@""];
-        sf.target = self; sf.image = ddSymbol(@"folder"); sf.representedObject = peer;
-        [m addItem:sf];
-    }
-    NSMenuItem *refresh = [[NSMenuItem alloc] initWithTitle:@"Refresh"
-        action:@selector(refreshRemotePeers:) keyEquivalent:@""];
-    refresh.target = self; refresh.image = ddSymbol(@"arrow.clockwise");
-    [m addItem:refresh];
-
-    ddShowMenuImages(m);
-    [self sizeSliderRowsInMenu:m];
-    [menu addItem:[self toggleRow:@"Remote Access" icon:@"network" on:ra.isEnabled
-                           action:@selector(remoteSwitchToggled:) submenu:m]];
-}
-
-- (NSMenuItem *)switchRow:(NSString *)label icon:(NSString *)symbol
-                       on:(BOOL)on action:(SEL)action width:(CGFloat)width {
-    (void)width;
-    return [self toggleRow:label icon:symbol on:on action:action submenu:nil];
-}
-
-- (void)remoteSwitchToggled:(NSSwitch *)sw {
-    RemoteAccess *ra = [RemoteAccess shared];
-    if (sw.state == NSControlStateValueOn) { [ra enable]; } else { [ra disable]; }
-}
-
-- (NSMenuItem *)relayFieldRow:(NSString *)value
-                  placeholder:(NSString *)placeholder action:(SEL)action {
-
-    NSView *row = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 200, 30)];
-
-    NSTextField *field = [[NSTextField alloc] init];
-    field.stringValue = value ?: @"";
-    field.placeholderString = placeholder;
-    field.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
-    field.controlSize = NSControlSizeSmall;
-    field.bezelStyle = NSTextFieldRoundedBezel;
-    field.editable = YES;
-    field.selectable = YES;
-    field.target = self;
-    field.action = action;
-    field.translatesAutoresizingMaskIntoConstraints = NO;
-    [row addSubview:field];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [row.heightAnchor constraintEqualToConstant:30],
-        [field.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14],
-        [field.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-14],
-        [field.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-    ]];
-
-    NSMenuItem *item = [[NSMenuItem alloc] init];
-    item.tag = kSliderItemTag;
-    item.view = row;
-    return item;
-}
-
-- (NSString *)trimmed:(NSString *)s {
-    return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-}
-
-- (void)relayEndpointFieldChanged:(NSTextField *)f {
-    NSString *s = [self trimmed:f.stringValue];
-    RemoteAccess *ra = [RemoteAccess shared];
-    if (s.length == 0) { [ra setRelayHost:@"" user:nil port:nil]; return; }
-
-    NSString *user = nil, *host = s, *port = nil;
-    NSRange at = [s rangeOfString:@"@"];
-    if (at.location != NSNotFound) {
-        user = [s substringToIndex:at.location];
-        host = [s substringFromIndex:NSMaxRange(at)];
-    }
-    NSRange colon = [host rangeOfString:@":" options:NSBackwardsSearch];
-    if (colon.location != NSNotFound) {
-        NSString *p = [host substringFromIndex:NSMaxRange(colon)];
-        NSCharacterSet *nonDigit = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
-        if (p.length && [p rangeOfCharacterFromSet:nonDigit].location == NSNotFound) {
-            port = p;
-            host = [host substringToIndex:colon.location];
-        }
-    }
-    [ra setRelayHost:[self trimmed:host] user:[self trimmed:(user ?: @"")] port:port];
-}
-
-- (void)copyRemoteAuthLine:(id)sender {
-    (void)sender;
-    [[NSPasteboard generalPasteboard] clearContents];
-    [[NSPasteboard generalPasteboard] setString:([RemoteAccess shared].authorizeLine ?: @"")
-                                        forType:NSPasteboardTypeString];
-}
-
-- (void)connectScreenShare:(NSMenuItem *)sender {
-    [[RemoteAccess shared] screenSharePeer:sender.representedObject];
-}
-- (void)connectSSH:(NSMenuItem *)sender {
-    [[RemoteAccess shared] sshPeer:sender.representedObject];
-}
-- (void)connectSFTP:(NSMenuItem *)sender {
-    [[RemoteAccess shared] sftpPeer:sender.representedObject];
-}
-- (void)keepAwakeRemoteToggled:(NSMenuItem *)sender {
-    [RemoteAccess shared].keepAwake = ![RemoteAccess shared].keepAwake;
-    sender.state = [RemoteAccess shared].keepAwake ? NSControlStateValueOn : NSControlStateValueOff;
-}
-- (void)refreshRemotePeers:(id)sender {
-    (void)sender;
-    [[RemoteAccess shared] refreshPeers];
-}
-
-- (void)addDisplaySectionToMenu:(NSMenu *)menu display:(DDDisplayInfo *)display {
-    BOOL forced = [self.displayManager isHiDPIForcedForDisplay:display.displayID];
-
-    NSString *suffix;
-    if (forced)                 suffix = @"  \u00B7  HiDPI forced";
-    else if (!display.isActive) suffix = @"  \u00B7  off";
-    else if (display.isHiDPI)   suffix = @"  \u00B7  HiDPI";
-    else                        suffix = @"";
-    [menu addItem:[NSMenuItem sectionHeaderWithTitle:
-        [display.name stringByAppendingString:suffix]]];
-
-    if (forced) {
-        [self addBrightnessWarmthToMenu:menu display:display];
-        NSArray<DDDisplayMode *> *options =
-            [self.displayManager forceHiDPIOptionsForDisplay:display.displayID];
-        DDDisplayMode *target = [self.displayManager forcedTargetForDisplay:display.displayID];
-        NSMutableString *title = [NSMutableString stringWithString:@"Resolution"];
-        if (target) [title appendFormat:@"   %@", ddLogicalString(target.logicalWidth, target.logicalHeight)];
-        NSMenuItem *fh = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
-        fh.image = ddSymbol(@"rectangle.on.rectangle");
-        fh.submenu = [self buildForceHiDPISubmenuForDisplay:display.displayID options:options];
-        [fh.submenu addItem:[NSMenuItem separatorItem]];
-        [fh.submenu addItem:[self actionItem:@"Stop Forced HiDPI"
-                                      action:@selector(stopForcedHiDPI:) displayID:display.displayID
-                                      symbol:@"arrow.uturn.backward"]];
-        [menu addItem:fh];
-        return;
-    }
-    if (!display.isActive) {
-        if (display.logicalWidth > 0) {
-            NSMutableString *line = [NSMutableString stringWithString:
-                ddLogicalString(display.logicalWidth, display.logicalHeight)];
-            if (display.isHiDPI) [line appendString:@"  HiDPI"];
-            if (display.refreshRate > 0) [line appendFormat:@" %.0fHz", display.refreshRate];
-            [self addInfoRow:menu title:line image:ddSymbol(@"display")];
-        }
-        [menu addItem:[self actionItem:@"Enable Display"
-                                action:@selector(enableDisplay:) displayID:display.displayID
-                                symbol:@"power"]];
-        return;
-    }
-
-    [self addBrightnessWarmthToMenu:menu display:display];
-    {
-        NSArray<DDDisplayMode *> *modes =
-            [self curatedModes:[self.displayManager modesForDisplay:display.displayID]
-               includeNonHiDPI:[self pref:kShowResolutions]];
-        size_t lw = display.logicalWidth ?: display.pixelWidth;
-        size_t lh = display.logicalHeight ?: display.pixelHeight;
-        NSMutableString *rt = [NSMutableString stringWithString:@"Resolution"];
-        if (lw) [rt appendFormat:@"   %@", ddLogicalString(lw, lh)];
-        NSMenuItem *res = [[NSMenuItem alloc] initWithTitle:rt action:nil keyEquivalent:@""];
-        res.image = ddSymbol(@"rectangle.on.rectangle");
-        res.submenu = [self buildModesSubmenuForDisplay:display.displayID modes:modes];
-        [menu addItem:res];
-    }
-    if (display.isBuiltIn) {
-        // One row for both: click it to turn the display off now, or use its
-        // button to have that happen whenever an external display connects.
-        NSButton *automatic = [self prefToggle:kAutoManage symbol:@"a.circle" onSymbol:@"a.circle.fill"
-                                       tooltip:@"Turn off automatically when an external display connects"];
-        CGDirectDisplayID did = display.displayID;
-        __weak __typeof(self) weakSelf = self;
-        [menu addItem:[self actionRow:@"Disable Display" icon:@"power" accessory:automatic onClick:^{
-            NSMenuItem *carrier = [[NSMenuItem alloc] init];
-            carrier.representedObject = @(did);
-            dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf disableDisplay:carrier]; });
-        }]];
-    } else {
-        [menu addItem:[self actionItem:@"Disable Display"
-                                action:@selector(disableDisplay:) displayID:display.displayID
-                                symbol:@"power"]];
-    }
-}
-
-- (NSMenuItem *)actionRow:(NSString *)label icon:(NSString *)symbol
-                accessory:(NSButton *)accessory onClick:(void (^)(void))onClick {
-    DDActionRowView *row = [[DDActionRowView alloc] initWithFrame:NSMakeRect(0, 0, kSliderRowWidth, kRowHeight)];
-    row.onClick = onClick;
-
-    row.iconView = [NSImageView imageViewWithImage:ddSymbol(symbol)];
-    row.iconView.imageScaling = NSImageScaleProportionallyDown;
-    row.iconView.translatesAutoresizingMaskIntoConstraints = NO;
-    [row addSubview:row.iconView];
-
-    row.label = [NSTextField labelWithString:label];
-    row.label.font = [NSFont menuFontOfSize:13];
-    row.label.translatesAutoresizingMaskIntoConstraints = NO;
-    [row addSubview:row.label];
-    [row addSubview:accessory];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [row.heightAnchor constraintEqualToConstant:kRowHeight],
-        [row.iconView.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14],
-        [row.iconView.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [row.iconView.widthAnchor constraintEqualToConstant:16],
-        [row.iconView.heightAnchor constraintEqualToConstant:16],
-        [row.label.leadingAnchor constraintEqualToAnchor:row.iconView.trailingAnchor constant:8],
-        [row.label.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [accessory.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-kRowEdgeInset],
-        [accessory.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [accessory.widthAnchor constraintEqualToConstant:kAccessoryWidth],
-    ]];
-
-    row.autoresizingMask = NSViewWidthSizable;
-    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:label action:nil keyEquivalent:@""];
-    item.tag = kSliderItemTag;
-    item.view = row;
-    return item;
-}
-
-- (void)addBrightnessWarmthToMenu:(NSMenu *)menu display:(DDDisplayInfo *)display {
-    if ([[Brightness shared] supportsBrightness:display.displayID]) {
-        int b = [[Brightness shared] brightnessPercentForDisplay:display.displayID];
-        if (b < 0) b = 100;
-        float boost = [[BrightnessBooster shared] boostForDisplay:display.displayID];
-        int shown = boost > 1.0f ? (int)lroundf(boost * 100.0f) : b;
-        int maxPct = (int)lroundf([[BrightnessBooster shared]
-                                   maxBoostForDisplay:display.displayID] * 100.0f);
-        if (maxPct < 100) maxPct = 100;
-        if (shown > maxPct) shown = maxPct;
-        NSButton *autoToggle = nil;
-        if ([[Brightness shared] supportsAutoBrightness:display.displayID]) {
-            autoToggle = [self rowToggleWithSymbol:@"a.circle" onSymbol:@"a.circle.fill"
-                state:[[Brightness shared] autoBrightnessEnabled:display.displayID]
-                  tag:(NSInteger)display.displayID
-               action:@selector(toggleAutoBrightness:) tooltip:@"Auto-brightness"];
-        }
-        [menu addItem:[self sliderRowWithLabel:@"Brightness" icon:ddSymbol(@"sun.max")
-                                       percent:shown minPct:10
-                                        maxPct:maxPct continuous:YES tag:display.displayID
-                                        action:@selector(brightnessSliderChanged:)
-                                     accessories:(autoToggle ? @[autoToggle] : @[])]];
-    }
-    int warmth = (int)lroundf([[ColorTemperature shared]
-                               warmthForDisplay:display.displayID] * 100.0f);
-    NSButton *autoWarm = [self rowToggleWithSymbol:@"moon" onSymbol:@"moon.fill"
-        state:[ColorTemperature shared].autoEnabled
-          tag:(NSInteger)display.displayID
-       action:@selector(toggleAutoWarmth:) tooltip:@"Auto-warm at night"];
-    {
-        NSMenuItem *row = [self sliderRowWithLabel:@"Warmth" icon:ddSymbol(@"thermometer.sun")
-                                   percent:warmth minPct:0
-                                    maxPct:100 continuous:YES tag:display.displayID
-                                    action:@selector(warmthSliderChanged:)
-                                 accessories:@[autoWarm]];
-        [self makeIconOfRow:row clickable:@selector(resetSliderFromIcon:) tag:0 tooltip:@"Click to reset Warmth"];
-        [menu addItem:row];
-    }
-    int contrast = (int)lroundf([[ColorTemperature shared] contrastForDisplay:display.displayID] * 100.0f);
-    {
-        NSMenuItem *row = [self sliderRowWithLabel:@"Contrast" icon:ddSymbol(@"circle.righthalf.filled")
-                                   percent:contrast minPct:0
-                                    maxPct:100 continuous:YES tag:display.displayID
-                                    action:@selector(contrastSliderChanged:)
-                                 accessories:((display.isBuiltIn && [Dithering isAvailable])
-        ? @[[self prefToggle:kDisableDithering symbol:@"circle.dotted" onSymbol:@"circle.dotted.circle.fill"
-                     tooltip:@"Disable panel dithering (keeps every pixel still)"]] : @[])];
-        [self makeIconOfRow:row clickable:@selector(resetSliderFromIcon:) tag:0 tooltip:@"Click to reset Contrast"];
-        [menu addItem:row];
-    }
-    int sharpen = (int)lroundf([[Sharpen shared] amountForDisplay:display.displayID] * 100.0f);
-    BOOL sharpenOn = [self pref:kSharpenEnabled];
-    NSMenuItem *sharpenRow = [self sliderRowWithLabel:@"Sharpen" icon:ddSymbol(sharpenOn ? @"diamond.fill" : @"diamond")
-                                   percent:sharpen minPct:0
-                                    maxPct:100 continuous:YES tag:display.displayID
-                                    action:@selector(sharpenSliderChanged:)
-                                 accessories:@[[self rowToggleWithSymbol:@"a.circle" onSymbol:@"a.circle.fill"
-                                     state:[Sharpen shared].automatic tag:0
-                                    action:@selector(toggleSharpenAuto:)
-                                   tooltip:@"Auto-sharpen for the current resolution"],
-                                               [self rowToggleWithSymbol:@"camera.filters" onSymbol:@"camera.filters"
-                                     state:[Sharpen shared].usesShader tag:0
-                                    action:@selector(toggleSharpenShader:)
-                                   tooltip:@"Shader mode (captures the screen)"]]
-                                     submenu:[self sharpenOptionsMenu]];
-    [self makeIconOfRow:sharpenRow clickable:@selector(toggleSharpenFromIcon:) tag:0
-                tooltip:(sharpenOn ? @"Click to turn Sharpen off" : @"Click to turn Sharpen on")];
-    [menu addItem:sharpenRow];
-}
-
-- (NSMenu *)buildForceHiDPISubmenuForDisplay:(CGDirectDisplayID)displayID
-                                     options:(NSArray<DDDisplayMode *> *)options {
-    NSMenu *submenu = [[NSMenu alloc] init];
-    submenu.autoenablesItems = NO;
-
-    NSFont *font = [NSFont menuFontOfSize:13];
-    NSFont *bold = [NSFont boldSystemFontOfSize:12];
-
-    DDDisplayMode *currentlyForced = [self.displayManager forcedTargetForDisplay:displayID];
-    CGSize panel = [self.displayManager physicalPixelsForDisplay:displayID];
-    __block BOOL hasExact = NO;
-
-    NSMenuItem * (^makeRow)(DDDisplayMode *) = ^NSMenuItem *(DDDisplayMode *mode) {
-        BOOL isCurrent = (currentlyForced &&
-                          currentlyForced.logicalWidth  == mode.logicalWidth &&
-                          currentlyForced.logicalHeight == mode.logicalHeight);
-        NSString *size = ddLogicalString(mode.logicalWidth, mode.logicalHeight);
-        NSString *rate = ddRateString(mode.refreshRate, @"");
-        // Two rendered pixels per panel pixel: the mirror needs no resampling.
-        if (mode.logicalWidth * 2 == (size_t)panel.width) { rate = [rate stringByAppendingString:@"  ★"]; hasExact = YES; }
-        NSMenuItem *item = [[NSMenuItem alloc]
-            initWithTitle:@""
-                   action:isCurrent ? nil : @selector(forceHiDPIAtMode:)
-            keyEquivalent:@""];
-        item.target = self;
-        item.enabled = !isCurrent;
-        item.representedObject = @{ @"displayID": @(displayID), @"mode": mode };
-        item.attributedTitle = ddColumns(@[size, rate], @[@(kModeTabType)],
-                                         isCurrent ? bold : font, nil);
-        if (isCurrent) item.state = NSControlStateValueOn;
-        return item;
-    };
-
-    NSMenuItem *colHeader = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
-    colHeader.attributedTitle = ddColumns(@[@"Looks Like", @"Rate"],
-                                          @[@(kModeTabType)],
-                                          bold, [NSColor secondaryLabelColor]);
-    colHeader.enabled = NO;
-    [submenu addItem:colHeader];
-    [submenu addItem:[NSMenuItem separatorItem]];
-
-    // While forced, the panel reports the forced size as one of its own, which
-    // drops it from the options; put it back so the current size shows ticked.
-    NSMutableArray<DDDisplayMode *> *rows = [options mutableCopy];
-    if (currentlyForced) {
-        NSUInteger at = 0;
-        BOOL listed = NO;
-        for (DDDisplayMode *m in rows) {
-            if (m.logicalWidth == currentlyForced.logicalWidth && m.logicalHeight == currentlyForced.logicalHeight) listed = YES;
-            if (m.logicalWidth > currentlyForced.logicalWidth) at++;
-        }
-        if (!listed) [rows insertObject:currentlyForced atIndex:at];
-    }
-    for (DDDisplayMode *m in rows) [submenu addItem:makeRow(m)];
-
-    [submenu addItem:[NSMenuItem separatorItem]];
-    if (hasExact) [self addLabelToMenu:submenu title:@"★ = pixel-exact (crispest)"];
-    [self addLabelToMenu:submenu title:kLargerSizesHint];
-    [self addLabelToMenu:submenu title:@"Comes back after a restart or reconnect"];
-
-    return submenu;
-}
-
-- (void)addTransparencySectionToMenu:(NSMenu *)menu {
-    WindowTransparency *wt = [WindowTransparency shared];
-
-    if (![wt backendAvailable]) {
-        [self addInfoRow:menu title:@"Backend not loaded" image:ddSymbol(@"exclamationmark.triangle")];
-        return;
-    }
-
-    NSArray<DDAppWindows *> *apps = [wt appsWithWindows];
-    if (apps.count == 0) {
-        [self addInfoRow:menu title:@"No windows" image:ddSymbol(@"macwindow")];
-    }
-    if (wt.applyFailing) {
-        [self addInfoRow:menu title:@"Changes aren't applying" image:ddSymbol(@"exclamationmark.triangle")];
-    }
-    for (DDAppWindows *app in apps) {
-        int pct = (int)lroundf(app.alpha * 100.0f);
-        NSImage *appIcon = [[NSRunningApplication
-            runningApplicationWithProcessIdentifier:app.pid] icon];
-        NSButton *pip = [self rowToggleWithSymbol:@"pip.enter" onSymbol:@"pip.exit"
-            state:[[WindowPiP shared] isActiveForApp:app.pid] tag:app.pid
-           action:@selector(togglePiPApp:) tooltip:@"Picture in Picture"];
-        NSButton *pin = [self rowToggleWithSymbol:@"pin" onSymbol:@"pin.fill"
-            state:app.pinned tag:app.pid
-           action:@selector(togglePinApp:) tooltip:@"Keep on Top"];
-        {
-            NSMenuItem *row = [self sliderRowWithLabel:app.name icon:appIcon
-                                       percent:pct minPct:20
-                                        maxPct:100 continuous:YES tag:app.pid
-                                        action:@selector(opacitySliderChanged:)
-                                   accessories:@[pip, pin]];
-            [self makeIconOfRow:row clickable:@selector(resetSliderFromIcon:) tag:1 tooltip:@"Click to reset to 100%"];
-            [menu addItem:row];
-        }
-    }
-
-    [menu addItem:[NSMenuItem separatorItem]];
-    NSMenuItem *all = [self sliderRowWithLabel:@"All Apps" icon:ddSymbol(@"square.on.square")
-                                       percent:(int)lroundf(wt.alphaForAllApps * 100.0f) minPct:20
-                                        maxPct:100 continuous:YES tag:0
-                                        action:@selector(opacitySliderChanged:)
-                                   accessories:@[
-        [self prefToggle:kFrostedBlur symbol:@"drop" onSymbol:@"drop.fill" tooltip:@"Frosted glass blur"],
-        [self prefToggle:kTransparencyEnabled symbol:@"eye.slash" onSymbol:@"eye" tooltip:@"Transparency on or off"]]];
-    [self makeIconOfRow:all clickable:@selector(resetAllTransparency:) tag:0 tooltip:@"Click to reset every app to 100%"];
-    [menu addItem:all];
-}
-
-// A small on/off button for a setting, for a row's button slots.
-- (NSButton *)prefToggle:(NSString *)key symbol:(NSString *)off onSymbol:(NSString *)on tooltip:(NSString *)tooltip {
-    NSButton *button = [self rowToggleWithSymbol:off onSymbol:on state:[self pref:key] tag:0
-                                          action:@selector(prefButtonToggled:) tooltip:tooltip];
-    button.identifier = key;
-    return button;
-}
-
-- (void)prefButtonToggled:(NSButton *)sender {
-    BOOL on = (sender.state == NSControlStateValueOn);
-    [NSUserDefaults.standardUserDefaults setBool:on forKey:sender.identifier];
-    ddSetToggle(sender, on);
-    if ([sender.superview isKindOfClass:[DDActionRowView class]]) {
-        DDActionRowView *row = (DDActionRowView *)sender.superview;
-        row.hovered = row.hovered;
-    }
-    [self prefChanged:sender.identifier];
-}
-
-- (NSButton *)rowToggleWithSymbol:(NSString *)offSymbol
-                         onSymbol:(NSString *)onSymbol
-                            state:(BOOL)on
-                              tag:(NSInteger)tag
-                           action:(SEL)action
-                          tooltip:(NSString *)tooltip {
-    NSButton *b = [NSButton buttonWithImage:[NSImage new] target:self action:action];
-    b.bordered = NO;
-    b.imagePosition = NSImageOnly;
-    [b setButtonType:NSButtonTypePushOnPushOff];
-    objc_setAssociatedObject(b, kDDOffSymKey, offSymbol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(b, kDDOnSymKey, onSymbol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    b.tag = tag;
-    b.toolTip = tooltip;
-    b.translatesAutoresizingMaskIntoConstraints = NO;
-    ddSetToggle(b, on);
-    return b;
-}
-
-- (NSMenuItem *)sliderRowWithLabel:(NSString *)label
-                              icon:(NSImage *)icon
-                           percent:(int)pct
-                            minPct:(int)minPct
-                            maxPct:(int)maxPct
-                        continuous:(BOOL)continuous
-                               tag:(NSInteger)tag
-                            action:(SEL)action
-                       accessories:(NSArray<NSButton *> *)accessories {
-    return [self sliderRowWithLabel:label icon:icon percent:pct minPct:minPct maxPct:maxPct
-                         continuous:continuous tag:tag action:action accessories:accessories submenu:nil];
-}
-
-- (NSMenuItem *)sliderRowWithLabel:(NSString *)label
-                              icon:(NSImage *)icon
-                           percent:(int)pct
-                            minPct:(int)minPct
-                            maxPct:(int)maxPct
-                        continuous:(BOOL)continuous
-                               tag:(NSInteger)tag
-                            action:(SEL)action
-                       accessories:(NSArray<NSButton *> *)accessories
-                           submenu:(NSMenu *)submenu {
-    NSView *row = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kSliderRowWidth, 24)];
-
-    NSImageView *iconView = nil;
-    if (icon) {
-        iconView = [NSImageView imageViewWithImage:icon];
-        iconView.imageScaling = NSImageScaleProportionallyDown;
-        iconView.translatesAutoresizingMaskIntoConstraints = NO;
-        [row addSubview:iconView];
-    }
-
-    NSTextField *name = [NSTextField labelWithString:label];
-    name.font = [NSFont menuFontOfSize:13];
-    name.lineBreakMode = NSLineBreakByTruncatingTail;
-    name.translatesAutoresizingMaskIntoConstraints = NO;
-    [name setContentHuggingPriority:NSLayoutPriorityDefaultHigh
-                     forOrientation:NSLayoutConstraintOrientationHorizontal];
-
-    NSSlider *slider = [NSSlider sliderWithValue:pct / 100.0
-                                        minValue:minPct / 100.0
-                                        maxValue:maxPct / 100.0
-                                          target:self
-                                          action:action];
-    slider.continuous = continuous;
-    slider.controlSize = NSControlSizeSmall;
-    slider.tag = tag;
-    slider.translatesAutoresizingMaskIntoConstraints = NO;
-
-    NSTextField *value = [NSTextField labelWithString:[NSString stringWithFormat:@"%d%%", pct]];
-    value.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
-    value.textColor = [NSColor secondaryLabelColor];
-    value.alignment = NSTextAlignmentRight;
-    value.translatesAutoresizingMaskIntoConstraints = NO;
-    [value setContentHuggingPriority:NSLayoutPriorityRequired
-                      forOrientation:NSLayoutConstraintOrientationHorizontal];
-
-    [row addSubview:name];
-    [row addSubview:slider];
-    [row addSubview:value];
-    objc_setAssociatedObject(slider, kDDPctLabelKey, value, OBJC_ASSOCIATION_ASSIGN);
-
-    for (NSButton *btn in accessories) [row addSubview:btn];
-
-    NSMutableArray<NSLayoutConstraint *> *constraints = [@[
-        [row.heightAnchor constraintEqualToConstant:24],
-        [name.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [name.widthAnchor constraintEqualToConstant:74],
-        [slider.leadingAnchor constraintEqualToAnchor:name.trailingAnchor constant:8],
-        [slider.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [value.leadingAnchor constraintEqualToAnchor:slider.trailingAnchor constant:8],
-        [value.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        [value.widthAnchor constraintGreaterThanOrEqualToConstant:30],
-    ] mutableCopy];
-
-    // The row's contents run to the right edge: buttons sit against it (or
-    // against the submenu arrow), and the slider takes whatever is left.
-    CGFloat edge = submenu ? -(kSubmenuArrowInset + 14) : -kRowEdgeInset;
-    NSLayoutXAxisAnchor *right = row.trailingAnchor;
-    for (NSInteger i = (NSInteger)accessories.count - 1; i >= 0; i--) {
-        NSButton *btn = accessories[i];
-        [constraints addObjectsFromArray:@[
-            [btn.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-            [btn.widthAnchor constraintEqualToConstant:kAccessoryWidth],
-            [btn.trailingAnchor constraintEqualToAnchor:right constant:(right == row.trailingAnchor ? edge : -4)],
-        ]];
-        right = btn.leadingAnchor;
-    }
-    [constraints addObject:
-        [value.trailingAnchor constraintEqualToAnchor:right constant:(right == row.trailingAnchor ? edge : -7)]];
-
-    if (iconView) {
-        [constraints addObjectsFromArray:@[
-            [iconView.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14],
-            [iconView.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-            [iconView.widthAnchor constraintEqualToConstant:16],
-            [iconView.heightAnchor constraintEqualToConstant:16],
-            [name.leadingAnchor constraintEqualToAnchor:iconView.trailingAnchor constant:8],
-        ]];
-    } else {
-        [constraints addObject:
-            [name.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:14]];
-    }
-    if (submenu) {
-        NSImageView *chevron = [NSImageView imageViewWithImage:ddSubmenuArrow()];
-        chevron.contentTintColor = [NSColor labelColor];
-        chevron.translatesAutoresizingMaskIntoConstraints = NO;
-        [row addSubview:chevron];
-        [constraints addObjectsFromArray:@[
-            [chevron.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-kSubmenuArrowInset],
-            [chevron.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-        ]];
-    }
-    [NSLayoutConstraint activateConstraints:constraints];
-
-    row.autoresizingMask = NSViewWidthSizable;
-    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:label action:nil keyEquivalent:@""];
-    item.tag = kSliderItemTag;
-    item.view = row;
-    item.submenu = submenu;
-    return item;
-}
-
-- (NSMenu *)sharpenOptionsMenu {
-    NSMenu *menu = [[NSMenu alloc] init];
-    menu.autoenablesItems = NO;
-    [menu addItem:[self checkItemWithTitle:@"Sharpen Enabled" key:kSharpenEnabled symbol:@"diamond"]];
-    [menu addItem:[self checkItemWithTitle:@"Keep Shader Mode on Battery" key:kSharpenShaderOnBattery symbol:@"battery.75percent"]];
-    [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Edge Width"]];
-    NSArray<NSString *> *radii = @[@"Fine", @"Medium", @"Wide"];
-    for (NSUInteger i = 0; i < radii.count; i++) {
-        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:radii[i]
-            action:@selector(setSharpenRadius:) keyEquivalent:@""];
-        item.target = self;
-        item.tag = (NSInteger)i + 1;
-        item.state = ([Sharpen shared].radius == item.tag) ? NSControlStateValueOn : NSControlStateValueOff;
-        [menu addItem:item];
-    }
-    return menu;
-}
-
-- (NSMenu *)textSmoothingLevelsMenu {
-    NSMenu *menu = [[NSMenu alloc] init];
-    menu.autoenablesItems = NO;
-    NSArray<NSString *> *levels = @[@"Light", @"Medium", @"Strong"];
-    NSInteger currentLevel = [NSUserDefaults.standardUserDefaults integerForKey:kTextSmoothingLevel];
-    for (NSUInteger i = 0; i < levels.count; i++) {
-        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:levels[i]
-            action:@selector(setTextSmoothingLevel:) keyEquivalent:@""];
-        item.target = self;
-        item.tag = (NSInteger)i + 1;
-        item.state = (currentLevel == item.tag) ? NSControlStateValueOn : NSControlStateValueOff;
-        [menu addItem:item];
-    }
-    return menu;
-}
-
-- (void)sizeSliderRowsInMenu:(NSMenu *)menu {
-    CGFloat w = menu.size.width;
-    for (NSMenuItem *item in menu.itemArray) {
-        if (item.tag != kSliderItemTag || !item.view) continue;
-        NSRect f = item.view.frame;
-        if (f.size.width == w) continue;
-        f.size.width = w;
-        item.view.frame = f;
-        [item.view layoutSubtreeIfNeeded];
-    }
-}
-
-- (void)syncSliderLabel:(NSSlider *)slider {
-    NSTextField *value = objc_getAssociatedObject(slider, kDDPctLabelKey);
-    value.stringValue = [NSString stringWithFormat:@"%d%%", (int)lround(slider.doubleValue * 100)];
-}
-
-- (void)opacitySliderChanged:(NSSlider *)sender {
-    [self syncSliderLabel:sender];
-    pid_t pid = (pid_t)sender.tag;
-    NSError *error = nil;
-    if (pid == 0) [[WindowTransparency shared] setAlphaForAllWindows:sender.floatValue error:&error];
-    else          [[WindowTransparency shared] setAlpha:sender.floatValue forApp:pid error:&error];
-    if (error) NSLog(@"DisplayDeck: transparency failed: %@", error);
-}
-
-- (void)toggleAutoBrightness:(NSButton *)sender {
-    BOOL on = (sender.state == NSControlStateValueOn);
-    [[Brightness shared] setAutoBrightness:on forDisplay:(CGDirectDisplayID)sender.tag];
-    ddSetToggle(sender, on);
-}
-
-- (void)setSharpenRadius:(NSMenuItem *)sender {
-    [Sharpen shared].radius = sender.tag;
-}
-
-- (void)toggleSharpenAuto:(NSButton *)sender {
-    BOOL on = (sender.state == NSControlStateValueOn);
-    [Sharpen shared].automatic = on;
-    ddSetToggle(sender, on);
-    [self rebuildMenu];
-}
-
-- (void)toggleSharpenShader:(NSButton *)sender {
-    BOOL on = (sender.state == NSControlStateValueOn);
-    [Sharpen shared].usesShader = on;
-    ddSetToggle(sender, on);
-}
-
-- (void)contrastSliderChanged:(NSSlider *)sender {
-    [self syncSliderLabel:sender];
-    [[ColorTemperature shared] setContrast:sender.floatValue forDisplay:(CGDirectDisplayID)sender.tag];
-}
-
-- (void)setTextSmoothingLevel:(NSMenuItem *)sender {
-    [NSUserDefaults.standardUserDefaults setInteger:sender.tag forKey:kTextSmoothingLevel];
-    if ([self currentFontSmoothing] != 0) [self applyFontSmoothing:sender.tag];
-}
-
-- (void)sharpenSliderChanged:(NSSlider *)sender {
-    [self syncSliderLabel:sender];
-    [[Sharpen shared] setAmount:sender.floatValue forDisplay:(CGDirectDisplayID)sender.tag];
-}
-
-- (void)warmthSliderChanged:(NSSlider *)sender {
-    [self syncSliderLabel:sender];
-    [[ColorTemperature shared] setWarmth:sender.floatValue
-                              forDisplay:(CGDirectDisplayID)sender.tag];
-}
-
-- (void)toggleAutoWarmth:(NSButton *)sender {
-    BOOL on = (sender.state == NSControlStateValueOn);
-    [ColorTemperature shared].autoEnabled = on;
-    ddSetToggle(sender, on);
-}
-
-- (void)brightnessSliderChanged:(NSSlider *)sender {
-    double val = sender.doubleValue;
-    if (fabs(val - 1.0) < 0.04) {
-        val = 1.0;
-        sender.doubleValue = 1.0;
-    }
-    [self syncSliderLabel:sender];
-    CGDirectDisplayID did = (CGDirectDisplayID)sender.tag;
-    NSError *error = nil;
-    if (val <= 1.0) {
-        [[BrightnessBooster shared] setBoost:1.0f forDisplay:did];
-        [[Brightness shared] setBrightnessPercent:(uint8_t)lround(val * 100)
-                                       forDisplay:did error:&error];
-    } else {
-        [[Brightness shared] setBrightnessPercent:100 forDisplay:did error:&error];
-        [[BrightnessBooster shared] setBoost:(float)val forDisplay:did];
-    }
-    if (error) NSLog(@"DisplayDeck: brightness failed: %@", error);
-}
-
-- (void)togglePinApp:(NSButton *)sender {
-    BOOL on = (sender.state == NSControlStateValueOn);
-    NSError *error = nil;
-    [[WindowTransparency shared] setPinned:on forApp:(pid_t)sender.tag error:&error];
-    if (error) NSLog(@"DisplayDeck: pin failed: %@", error);
-    ddSetToggle(sender, on);
-}
-
-- (void)togglePiPApp:(NSButton *)sender {
-    WindowPiP *pip = [WindowPiP shared];
-    if (!DDAXTrusted()) {
-        DDAXRequestTrust();
-        ddSetToggle(sender, NO);
-        return;
-    }
-    BOOL active = [pip toggleForApp:(pid_t)sender.tag];
-    ddSetToggle(sender, active);
-}
-
-- (void)resetAllTransparency:(NSMenuItem *)sender {
-    (void)sender;
-    NSError *error = nil;
-    if (![[WindowTransparency shared] resetAllWindows:&error]) {
-        NSLog(@"DisplayDeck: reset transparency failed: %@", error);
-    }
-    [self rebuildMenu];
+    // Let the status item open it, so it lands wherever macOS puts
+    // menu-bar menus and the icon highlights like every other one.
+    self.statusItem.menu = self.mainMenu;
+    [self.statusItem.button performClick:nil];
+    self.statusItem.menu = nil;
 }
 
 - (void)menuNeedsUpdate:(NSMenu *)menu {
-    if (menu == self.mainMenu) {
-        [[RemoteAccess shared] refreshPeers];
-        [self populateMainMenu:menu];
-        return;
-    }
+    if (menu == self.mainMenu) [self fillMainMenu];
+    else                       [self fillSettingsMenu:menu];
+}
 
+- (void)menuWillOpen:(NSMenu *)menu {
+    if (menu != self.mainMenu) return;
+    self.menuIsOpen = YES;
+    [RemoteAccess.shared refreshPeers];
+}
+
+- (void)menuDidClose:(NSMenu *)menu {
+    if (menu == self.mainMenu) self.menuIsOpen = NO;
+}
+
+- (void)refreshOpenMenu {
+    if (self.menuIsOpen && !self.relayField.currentEditor) [self fillMainMenu];
+}
+
+- (NSMenu *)makeMenu {
+    NSMenu *menu = [[NSMenu alloc] init];
+    menu.autoenablesItems = NO;
+    return menu;
+}
+
+- (NSMenuItem *)itemWithTitle:(NSString *)title image:(NSImage *)image action:(SEL)action object:(id)object {
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
+    item.target = self;
+    item.image = image;
+    item.representedObject = object;
+    return item;
+}
+
+- (NSMenuItem *)itemWithTitle:(NSString *)title symbol:(NSString *)symbol submenu:(NSMenu *)submenu {
+    NSMenuItem *item = [self itemWithTitle:title image:DDSymbol(symbol) action:nil object:nil];
+    item.submenu = submenu;
+    return item;
+}
+
+- (NSMenuItem *)infoItem:(NSString *)title image:(NSImage *)image {
+    NSMenuItem *item = [self itemWithTitle:title image:image action:nil object:nil];
+    item.enabled = NO;
+    return item;
+}
+
+- (NSMenuItem *)prefItem:(NSString *)title key:(NSString *)key image:(NSImage *)image {
+    NSMenuItem *item = [self itemWithTitle:title image:image action:@selector(prefItemClicked:) object:key];
+    item.state = DDPreference(key) ? NSControlStateValueOn : NSControlStateValueOff;
+    return item;
+}
+
+- (DDRowToggle *)prefToggle:(NSString *)key symbol:(NSString *)symbol onSymbol:(NSString *)onSymbol
+                    tooltip:(NSString *)tooltip {
+    DDRowToggle *toggle = [DDRowToggle toggleWithSymbol:symbol onSymbol:onSymbol on:DDPreference(key) tag:0 target:self
+                                                 action:@selector(prefToggleClicked:) tooltip:tooltip];
+    toggle.identifier = key;
+    return toggle;
+}
+
+- (void)prefItemClicked:(NSMenuItem *)sender {
+    [self setPref:sender.representedObject to:!DDPreference(sender.representedObject)];
+}
+
+- (void)prefToggleClicked:(DDRowToggle *)sender {
+    [self setPref:sender.identifier to:sender.on];
+}
+
+- (void)setPref:(NSString *)key to:(BOOL)value {
+    [NSUserDefaults.standardUserDefaults setBool:value forKey:key];
+    if ([@[DDSharpenEnabledKey, DDSharpenAutomaticKey, DDSharpenShaderKey, DDSharpenShaderOnBatteryKey] containsObject:key])
+        [Sharpen.shared reapply];
+    if ([@[DDTransparencyEnabledKey, DDTransparencyBlurKey] containsObject:key])
+        [WindowTransparency.shared preferencesChanged];
+    if ([key isEqual:kAutoManage])       [self disableBuiltInIfWanted];
+    if ([key isEqual:kDisableDithering]) [Dithering setDisabled:value];
+    if ([key isEqual:kSnapDrag])         [WindowManager.shared setDragSnapEnabled:value];
+    if ([key isEqual:kSnapShortcuts])    [WindowManager.shared setHotkeysEnabled:value];
+    // These change what other rows show.
+    if ([@[DDSharpenEnabledKey, DDSharpenAutomaticKey] containsObject:key]) [self refreshOpenMenu];
+}
+
+- (void)fillMainMenu {
+    NSMenu *menu = self.mainMenu;
     [menu removeAllItems];
 
-    [menu addItem:[self checkItemWithTitle:@"Show Notifications" key:kShowNotifications symbol:@"bell"]];
-    [menu addItem:[self checkItemWithTitle:@"Confirm Before Disabling a Display" key:kConfirmDisable symbol:@"exclamationmark.shield"]];
+    [menu addItem:[self keepAwakeItem]];
+    for (DDDisplayInfo *display in [self.displayManager allDisplays]) [self addDisplay:display toMenu:menu];
+
+    [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Window"]];
+    [self addWindowItemsToMenu:menu];
+    [menu addItem:[self remoteItem]];
+
+    [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Transparency"]];
+    [self addTransparencyToMenu:menu];
+
     [menu addItem:[NSMenuItem separatorItem]];
-    NSMenuItem *login = [[NSMenuItem alloc] initWithTitle:@"Launch at Login"
-        action:@selector(toggleLoginItem:) keyEquivalent:@""];
-    login.target = self;
-    login.image = ddSymbol(@"arrow.up.forward.app");
-    login.state = (SMAppService.mainAppService.status == SMAppServiceStatusEnabled)
+    [menu addItem:[self textSmoothingItem]];
+    NSMenu *settings = [self makeMenu];
+    settings.delegate = self;
+    [menu addItem:[self itemWithTitle:@"Settings" symbol:@"gearshape" submenu:settings]];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *quit = [self itemWithTitle:@"Quit" image:DDSymbol(@"power") action:@selector(terminate:) object:nil];
+    quit.target = NSApp;
+    quit.keyEquivalent = @"q";
+    [menu addItem:quit];
+    DDFinishMenu(menu);
+}
+
+- (void)fillSettingsMenu:(NSMenu *)menu {
+    [menu removeAllItems];
+    [menu addItem:[self prefItem:@"Show Notifications" key:kShowNotifications image:DDSymbol(@"bell")]];
+    [menu addItem:[self prefItem:@"Confirm Before Disabling a Display" key:kConfirmDisable
+                           image:DDSymbol(@"exclamationmark.shield")]];
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *login = [self itemWithTitle:@"Launch at Login" image:DDSymbol(@"arrow.up.forward.app")
+                                     action:@selector(toggleLoginItem:) object:nil];
+    login.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled
         ? NSControlStateValueOn : NSControlStateValueOff;
     [menu addItem:login];
 
     [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Help & Support"]];
-    [menu addItem:[self linkItem:@"Support DisplayDeck…" symbol:@"heart"
-        url:@"https://donate.stripe.com/3cI6oI7Gh1PG0eV8MJ5kk00"]];
-    [menu addItem:[self linkItem:@"Report a Bug…" symbol:@"ladybug"
-        url:@"https://github.com/pyxis3-ai/displaydeck/issues/new?labels=bug&title=Bug%3A+"]];
-    [menu addItem:[self linkItem:@"Request a Feature…" symbol:@"lightbulb"
-        url:@"https://github.com/pyxis3-ai/displaydeck/issues/new?labels=enhancement&title=Feature%3A+"]];
-    ddShowMenuImages(menu);
-}
-
-- (NSMenuItem *)linkItem:(NSString *)title symbol:(NSString *)symbol url:(NSString *)url {
-    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title
-        action:@selector(openLink:) keyEquivalent:@""];
-    item.target = self;
-    item.image = ddSymbol(symbol);
-    item.representedObject = url;
-    return item;
+    NSString *issues = @"https://github.com/pyxis3-ai/displaydeck/issues/new";
+    [menu addItem:[self itemWithTitle:@"Support DisplayDeck…" image:DDSymbol(@"heart") action:@selector(openLink:)
+                               object:@"https://donate.stripe.com/3cI6oI7Gh1PG0eV8MJ5kk00"]];
+    [menu addItem:[self itemWithTitle:@"Report a Bug…" image:DDSymbol(@"ladybug") action:@selector(openLink:)
+                               object:[issues stringByAppendingString:@"?labels=bug&title=Bug%3A+"]]];
+    [menu addItem:[self itemWithTitle:@"Request a Feature…" image:DDSymbol(@"lightbulb") action:@selector(openLink:)
+                               object:[issues stringByAppendingString:@"?labels=enhancement&title=Feature%3A+"]]];
+    DDFinishMenu(menu);
 }
 
 - (void)openLink:(NSMenuItem *)sender {
-    NSString *url = sender.representedObject;
-    if (url) [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:url]];
+    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:sender.representedObject]];
 }
 
-- (NSMenuItem *)checkItemWithTitle:(NSString *)title key:(NSString *)key symbol:(NSString *)symbol {
-    NSMenuItem *item = [self checkItemWithTitle:title key:key];
-    item.image = ddSymbol(symbol);
-    return item;
+- (void)toggleLoginItem:(NSMenuItem *)sender {
+    (void)sender;
+    SMAppService *service = SMAppService.mainAppService;
+    [self setLoginItemEnabled:service.status != SMAppServiceStatusEnabled];
+    if (service.status == SMAppServiceStatusRequiresApproval) [SMAppService openSystemSettingsLoginItems];
 }
 
-// Lets a slider row's icon double as a button: one click resets the slider
-// (tag 0 = to its lowest value, 1 = to its highest) or runs `action`.
-- (void)makeIconOfRow:(NSMenuItem *)item clickable:(SEL)action tag:(NSInteger)tag tooltip:(NSString *)tooltip {
-    for (NSView *view in item.view.subviews) {
-        if (![view isKindOfClass:[NSImageView class]]) continue;
-        NSButton *button = [NSButton buttonWithTitle:@"" target:self action:action];
-        button.transparent = YES;
-        button.tag = tag;
-        button.toolTip = tooltip;
-        button.translatesAutoresizingMaskIntoConstraints = NO;
-        [item.view addSubview:button];
-        [NSLayoutConstraint activateConstraints:@[
-            [button.centerXAnchor constraintEqualToAnchor:view.centerXAnchor],
-            [button.centerYAnchor constraintEqualToAnchor:view.centerYAnchor],
-            [button.widthAnchor constraintEqualToConstant:22],
-            [button.heightAnchor constraintEqualToConstant:22],
-        ]];
+#pragma mark - Keep awake
+
+- (NSMenuItem *)keepAwakeItem {
+    Caffeine *caffeine = Caffeine.shared;
+    NSMenu *menu = [self makeMenu];
+    if (caffeine.expiry) {
+        NSString *time = [NSDateFormatter localizedStringFromDate:caffeine.expiry
+            dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle];
+        [menu addItem:[self infoItem:[@"Awake until " stringByAppendingString:time] image:nil]];
+    }
+    [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Keep Awake For"]];
+    for (NSArray *duration in @[@[@"15 minutes", @900], @[@"30 minutes", @1800], @[@"1 hour", @3600],
+                                @[@"2 hours", @7200], @[@"5 hours", @18000]])
+        [menu addItem:[self itemWithTitle:duration[0] image:DDSymbol(@"timer")
+                                   action:@selector(keepAwakeFor:) object:duration[1]]];
+    DDMenuRow *row = [DDMenuRow switchRow:@"Keep Awake" symbol:@"mug" on:caffeine.active target:caffeine
+                                   action:@selector(toggle) submenu:menu accessory:nil];
+    self.awakeSwitch = row.switchControl;
+    return [row menuItem];
+}
+
+- (void)keepAwakeFor:(NSMenuItem *)sender {
+    [Caffeine.shared activateForDuration:[sender.representedObject doubleValue]];
+}
+
+#pragma mark - Displays
+
+- (void)addDisplay:(DDDisplayInfo *)display toMenu:(NSMenu *)menu {
+    BOOL forced = [self.displayManager isHiDPIForcedForDisplay:display.displayID];
+    NSString *suffix = forced            ? @"  \u00B7  HiDPI forced"
+                     : !display.isActive ? @"  \u00B7  off"
+                     : display.isHiDPI   ? @"  \u00B7  HiDPI" : @"";
+    [menu addItem:[NSMenuItem sectionHeaderWithTitle:[display.name stringByAppendingString:suffix]]];
+
+    if (!display.isActive) {
+        if (display.logicalWidth > 0) {
+            NSMutableString *line = [sizeString(display.logicalWidth, display.logicalHeight) mutableCopy];
+            if (display.isHiDPI) [line appendString:@"  HiDPI"];
+            if (display.refreshRate > 0) [line appendFormat:@" %.0fHz", display.refreshRate];
+            [menu addItem:[self infoItem:line image:DDSymbol(@"display")]];
+        }
+        [menu addItem:[self itemWithTitle:@"Enable Display" image:DDSymbol(@"power")
+                                   action:@selector(enableDisplay:) object:display]];
         return;
     }
+
+    [self addAdjustmentsForDisplay:display toMenu:menu];
+    if (forced) {
+        DDDisplayMode *target = [self.displayManager forcedTargetForDisplay:display.displayID];
+        [menu addItem:[self resolutionItemShowing:sizeString(target.logicalWidth, target.logicalHeight)
+                                          submenu:[self forcedModesMenuForDisplay:display.displayID current:target]]];
+        return;
+    }
+    [menu addItem:[self resolutionItemShowing:sizeString(display.logicalWidth, display.logicalHeight)
+                                      submenu:[self modesMenuForDisplay:display.displayID]]];
+    if (!display.isBuiltIn) {
+        [menu addItem:[self itemWithTitle:@"Disable Display" image:DDSymbol(@"power")
+                                   action:@selector(disableDisplayClicked:) object:display]];
+        return;
+    }
+    // One row for both: click it to turn the display off now, or use its
+    // button to have that happen whenever an external display connects.
+    DDRowToggle *automatic = [self prefToggle:kAutoManage symbol:@"a.circle" onSymbol:@"a.circle.fill"
+                                      tooltip:@"Turn off automatically when an external display connects"];
+    __weak __typeof(self) weakSelf = self;
+    [menu addItem:[[DDMenuRow actionRow:@"Disable Display" symbol:@"power" accessory:automatic onClick:^{
+        [weakSelf disableDisplay:display];
+    }] menuItem]];
 }
 
-- (void)resetSliderFromIcon:(NSButton *)sender {
-    for (NSView *view in sender.superview.subviews) {
-        if (![view isKindOfClass:[NSSlider class]]) continue;
-        NSSlider *slider = (NSSlider *)view;
-        slider.doubleValue = sender.tag ? slider.maxValue : slider.minValue;
-        [slider sendAction:slider.action to:slider.target];
+- (void)addAdjustmentsForDisplay:(DDDisplayInfo *)display toMenu:(NSMenu *)menu {
+    CGDirectDisplayID displayID = display.displayID;
+    if ([Brightness.shared supportsBrightness:displayID]) {
+        int percent = [Brightness.shared brightnessPercentForDisplay:displayID];
+        double boost = [BrightnessBooster.shared boostForDisplay:displayID];
+        double most = [BrightnessBooster.shared maxBoostForDisplay:displayID];
+        NSArray<DDRowToggle *> *automatic = ![Brightness.shared supportsAutoBrightness:displayID] ? @[] : @[
+            [DDRowToggle toggleWithSymbol:@"a.circle" onSymbol:@"a.circle.fill"
+                                       on:[Brightness.shared autoBrightnessEnabled:displayID] tag:displayID
+                                   target:self action:@selector(toggleAutoBrightness:) tooltip:@"Auto-brightness"]];
+        [menu addItem:[[DDMenuRow sliderRow:@"Brightness" icon:DDSymbol(@"sun.max")
+            value:boost > 1.0 ? boost : percent < 0 ? 1.0 : percent / 100.0 min:0.1 max:most tag:displayID
+            target:self action:@selector(brightnessSliderChanged:) accessories:automatic submenu:nil] menuItem]];
+    }
+
+    DDMenuRow *warmth = [DDMenuRow sliderRow:@"Warmth" icon:DDSymbol(@"thermometer.sun")
+        value:[ColorTemperature.shared warmthForDisplay:displayID] min:0 max:1 tag:displayID
+        target:self action:@selector(warmthSliderChanged:) accessories:@[
+            [DDRowToggle toggleWithSymbol:@"moon" onSymbol:@"moon.fill" on:ColorTemperature.shared.autoEnabled tag:0
+                                   target:self action:@selector(toggleAutoWarmth:) tooltip:@"Auto-warm at night"]]
+        submenu:nil];
+    [warmth setIconResetsSliderTo:0 tooltip:@"Click to reset Warmth"];
+    [menu addItem:[warmth menuItem]];
+
+    DDMenuRow *contrast = [DDMenuRow sliderRow:@"Contrast" icon:DDSymbol(@"circle.righthalf.filled")
+        value:[ColorTemperature.shared contrastForDisplay:displayID] min:0 max:1 tag:displayID
+        target:self action:@selector(contrastSliderChanged:)
+        accessories:display.isBuiltIn && [Dithering isAvailable] ? @[
+            [self prefToggle:kDisableDithering symbol:@"circle.dotted" onSymbol:@"circle.dotted.circle.fill"
+                     tooltip:@"Disable panel dithering (keeps every pixel still)"]] : @[]
+        submenu:nil];
+    [contrast setIconResetsSliderTo:0 tooltip:@"Click to reset Contrast"];
+    [menu addItem:[contrast menuItem]];
+
+    // Mirrored displays show one screen, which is sharpened as a whole.
+    if ([self.displayManager mirrorsAnotherPanel:displayID]) return;
+    BOOL sharpenOn = DDPreference(DDSharpenEnabledKey);
+    DDMenuRow *sharpen = [DDMenuRow sliderRow:@"Sharpen" icon:DDSymbol(sharpenOn ? @"diamond.fill" : @"diamond")
+        value:[Sharpen.shared amountForDisplay:displayID] min:0 max:1 tag:displayID
+        target:self action:@selector(sharpenSliderChanged:) accessories:@[
+            [self prefToggle:DDSharpenAutomaticKey symbol:@"a.circle" onSymbol:@"a.circle.fill"
+                     tooltip:@"Auto-sharpen for the current resolution"],
+            [self prefToggle:DDSharpenShaderKey symbol:@"camera.filters" onSymbol:@"camera.filters"
+                     tooltip:@"Shader mode (captures the screen)"]]
+        submenu:[self sharpenMenu]];
+    [sharpen setIconTarget:self action:@selector(toggleSharpen:)
+                   tooltip:sharpenOn ? @"Click to turn Sharpen off" : @"Click to turn Sharpen on"];
+    [menu addItem:[sharpen menuItem]];
+}
+
+- (NSMenu *)sharpenMenu {
+    NSMenu *menu = [self makeMenu];
+    [menu addItem:[self prefItem:@"Sharpen Enabled" key:DDSharpenEnabledKey image:DDSymbol(@"diamond")]];
+    [menu addItem:[self prefItem:@"Keep Shader Mode on Battery" key:DDSharpenShaderOnBatteryKey
+                           image:DDSymbol(@"battery.75percent")]];
+    [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Edge Width"]];
+    [self addLevels:@[@"Fine", @"Medium", @"Wide"] current:Sharpen.shared.radius
+             action:@selector(setSharpenRadius:) toMenu:menu];
+    return menu;
+}
+
+// Items tagged from 1, with the current one ticked.
+- (void)addLevels:(NSArray<NSString *> *)titles current:(NSInteger)current action:(SEL)action toMenu:(NSMenu *)menu {
+    for (NSString *title in titles) {
+        NSMenuItem *item = [self itemWithTitle:title image:nil action:action object:nil];
+        item.tag = (NSInteger)[titles indexOfObject:title] + 1;
+        item.state = item.tag == current ? NSControlStateValueOn : NSControlStateValueOff;
+        [menu addItem:item];
     }
 }
 
-- (void)toggleSharpenFromIcon:(NSButton *)sender {
-    (void)sender;
-    [self flipPref:kSharpenEnabled];
-    [self prefChanged:kSharpenEnabled];
-    [self rebuildMenu];
+- (void)brightnessSliderChanged:(NSSlider *)sender {
+    if (fabs(sender.doubleValue - 1.0) < 0.04) sender.doubleValue = 1.0;
+    double value = sender.doubleValue;
+    CGDirectDisplayID displayID = (CGDirectDisplayID)sender.tag;
+    [Brightness.shared setBrightnessPercent:(uint8_t)lround(MIN(value, 1.0) * 100) forDisplay:displayID];
+    [BrightnessBooster.shared setBoost:(float)MAX(value, 1.0) forDisplay:displayID];
 }
 
-- (void)logOutToApply:(id)sender {
-    (void)sender;
-    DDRequestLogout();
+- (void)toggleAutoBrightness:(DDRowToggle *)sender {
+    [Brightness.shared setAutoBrightness:sender.on forDisplay:(CGDirectDisplayID)sender.tag];
 }
 
-- (NSMenuItem *)checkItemWithTitle:(NSString *)title key:(NSString *)key {
-    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title
-                                                 action:@selector(toggleCheckSetting:)
-                                          keyEquivalent:@""];
-    item.target = self;
-    item.representedObject = key;
-    item.state = [self pref:key] ? NSControlStateValueOn : NSControlStateValueOff;
+- (void)warmthSliderChanged:(NSSlider *)sender {
+    [ColorTemperature.shared setWarmth:sender.floatValue forDisplay:(CGDirectDisplayID)sender.tag];
+}
+
+- (void)toggleAutoWarmth:(DDRowToggle *)sender {
+    ColorTemperature.shared.autoEnabled = sender.on;
+}
+
+- (void)contrastSliderChanged:(NSSlider *)sender {
+    [ColorTemperature.shared setContrast:sender.floatValue forDisplay:(CGDirectDisplayID)sender.tag];
+}
+
+- (void)sharpenSliderChanged:(NSSlider *)sender {
+    [Sharpen.shared setAmount:sender.floatValue forDisplay:(CGDirectDisplayID)sender.tag];
+}
+
+- (void)setSharpenRadius:(NSMenuItem *)sender {
+    Sharpen.shared.radius = sender.tag;
+}
+
+- (void)toggleSharpen:(id)sender {
+    (void)sender;
+    [self setPref:DDSharpenEnabledKey to:!DDPreference(DDSharpenEnabledKey)];
+}
+
+- (void)disableBuiltInIfWanted {
+    if (!DDPreference(kAutoManage) || ![self.displayManager hasAwakeExternalDisplay]) return;
+    DDDisplayInfo *builtIn = [self.displayManager builtInDisplay];
+    if (!builtIn.isActive || [self.displayManager isHiDPIForcedForDisplay:builtIn.displayID]) return;
+    if ([self.displayManager disableDisplay:builtIn.displayID error:NULL])
+        [self postNotification:@"Built-in Display Disabled" body:@"External monitor detected."
+                    identifier:kAutoManageNotifID];
+}
+
+- (void)disableDisplayClicked:(NSMenuItem *)sender {
+    [self disableDisplay:sender.representedObject];
+}
+
+- (void)disableDisplay:(DDDisplayInfo *)display {
+    BOOL anotherIsOn = NO;
+    for (DDDisplayInfo *d in [self.displayManager allDisplays])
+        anotherIsOn |= d.displayID != display.displayID && d.isActive && !CGDisplayIsAsleep(d.displayID);
+    if (!anotherIsOn) {
+        [self postNotification:@"Cannot Disable" body:@"Refusing to disable the only active display."];
+        return;
+    }
+
+    BOOL strandRisk = display.isBuiltIn && [self.displayManager hasAwakeExternalDisplay];
+    if (strandRisk || DDPreference(kConfirmDisable)) {
+        NSString *info = strandRisk
+            ? @"While an external display is connected, macOS can only re-enable the built-in after you log out and back in - there is no in-app way to undo it."
+            : @"You can re-enable it from this menu.";
+        if (![self ask:[NSString stringWithFormat:@"Disable “%@”?", display.name] info:info
+                 style:NSAlertStyleWarning action:@"Disable" cancel:@"Cancel"]) return;
+    }
+
+    NSError *error = nil;
+    if ([self.displayManager disableDisplay:display.displayID error:&error])
+        [self postNotification:@"Display Disabled"
+                          body:[NSString stringWithFormat:@"%@ has been disabled.", display.name]];
+    else
+        [self postNotification:@"Disable Failed" body:error.localizedDescription];
+}
+
+- (void)enableDisplay:(NSMenuItem *)sender {
+    DDDisplayInfo *display = sender.representedObject;
+    if ([self.displayManager enableDisplay:display.displayID]) {
+        [self postNotification:@"Display Enabled"
+                          body:[NSString stringWithFormat:@"%@ has been enabled.", display.name]];
+        return;
+    }
+    if ([self ask:[NSString stringWithFormat:@"Couldn’t re-enable “%@”", display.name]
+             info:@"macOS can only re-enable a display that was turned off while another display is connected by restarting your login session. Click “Log Out…” to do that now and restore it. You’ll be prompted to save any open work first."
+            style:NSAlertStyleWarning action:@"Log Out…" cancel:@"Cancel"]) [self logOut];
+}
+
+#pragma mark - Resolutions
+
+- (NSMenuItem *)resolutionItemShowing:(NSString *)size submenu:(NSMenu *)submenu {
+    return [self itemWithTitle:[@"Resolution   " stringByAppendingString:size]
+                        symbol:@"rectangle.on.rectangle" submenu:submenu];
+}
+
+- (void)addModeHeader:(NSArray<NSString *> *)titles toMenu:(NSMenu *)menu {
+    NSMenuItem *header = [self infoItem:@"" image:nil];
+    header.attributedTitle = columns(titles, YES);
+    [menu addItem:header];
+    [menu addItem:[NSMenuItem separatorItem]];
+}
+
+- (NSMenuItem *)itemForMode:(DDDisplayMode *)mode onDisplay:(CGDirectDisplayID)displayID type:(NSString *)type
+                       best:(BOOL)best current:(BOOL)current action:(SEL)action {
+    NSString *rate = mode.refreshRate > 0 ? [NSString stringWithFormat:@"%.0fHz", mode.refreshRate] : @"-";
+    if (best) rate = [rate stringByAppendingString:@"  ★"];
+    NSString *size = sizeString(mode.logicalWidth, mode.logicalHeight);
+    DDModeChoice *choice = [[DDModeChoice alloc] init];
+    choice.displayID = displayID;
+    choice.mode = mode;
+    NSMenuItem *item = [self itemWithTitle:@"" image:nil action:action object:choice];
+    item.attributedTitle = columns(type ? @[size, type, rate] : @[size, rate], current);
+    item.enabled = !current;
+    item.state = current ? NSControlStateValueOn : NSControlStateValueOff;
     return item;
 }
 
-- (NSInteger)currentFontSmoothing {
-    CFPropertyListRef v = CFPreferencesCopyValue(CFSTR("AppleFontSmoothing"),
-        kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost);
-    NSInteger n = -1;
-    if (v) {
-        if (CFGetTypeID(v) == CFNumberGetTypeID())
-            CFNumberGetValue((CFNumberRef)v, kCFNumberNSIntegerType, &n);
-        CFRelease(v);
+- (NSMenu *)forcedModesMenuForDisplay:(CGDirectDisplayID)displayID current:(DDDisplayMode *)current {
+    NSMenu *menu = [self makeMenu];
+    [self addModeHeader:@[@"Looks Like", @"Rate"] toMenu:menu];
+
+    // While forced, the panel reports the forced size as one of its own, which
+    // drops it from the options; put it back so the current size shows ticked.
+    NSMutableArray<DDDisplayMode *> *modes = [NSMutableArray array];
+    BOOL listed = NO;
+    for (DDDisplayMode *mode in [self.displayManager forceHiDPIOptionsForDisplay:displayID]) {
+        BOOL same = mode.logicalWidth == current.logicalWidth && mode.logicalHeight == current.logicalHeight;
+        if (!listed && (same || mode.logicalWidth < current.logicalWidth)) {
+            [modes addObject:current];
+            listed = YES;
+        }
+        if (!same) [modes addObject:mode];
     }
-    return n;
-}
+    if (!listed) [modes addObject:current];
 
-- (void)applyFontSmoothing:(NSInteger)level {
-    CFNumberRef num = CFNumberCreate(NULL, kCFNumberNSIntegerType, &level);
-    CFPreferencesSetValue(CFSTR("AppleFontSmoothing"), num, kCFPreferencesAnyApplication,
-                          kCFPreferencesCurrentUser, kCFPreferencesCurrentHost);
-    CFRelease(num);
-    CFPreferencesSynchronize(kCFPreferencesAnyApplication,
-                             kCFPreferencesCurrentUser, kCFPreferencesCurrentHost);
-}
-
-- (void)fontSmoothingToggled:(NSSwitch *)sw {
-    NSInteger level = MAX(1, [NSUserDefaults.standardUserDefaults integerForKey:kTextSmoothingLevel]);
-    [self applyFontSmoothing:(sw.state == NSControlStateValueOn) ? level : 0];
-}
-
-- (NSArray<DDDisplayMode *> *)curatedModes:(NSArray<DDDisplayMode *> *)modes
-                           includeNonHiDPI:(BOOL)includeNonHiDPI {
-    NSMutableArray<DDDisplayMode *> *out = [NSMutableArray array];
-    NSMutableDictionary<NSString *, NSNumber *> *index = [NSMutableDictionary dictionary];
-    for (DDDisplayMode *m in modes) {
-        if (!m.isCurrent) {
-            if (!includeNonHiDPI && !m.isHiDPI) continue;
-            if (m.logicalWidth < 1024) continue;
-        }
-        NSString *key = [NSString stringWithFormat:@"%zux%zu_%d",
-                         m.logicalWidth, m.logicalHeight, (int)m.isHiDPI];
-        NSNumber *at = index[key];
-        if (!at) {
-            index[key] = @(out.count);
-            [out addObject:m];
-            continue;
-        }
-        DDDisplayMode *existing = out[at.unsignedIntegerValue];
-        if (existing.isCurrent) continue;
-        if (m.isCurrent ||
-            m.refreshRate > existing.refreshRate ||
-            (m.refreshRate == existing.refreshRate && m.pixelWidth > existing.pixelWidth)) {
-            out[at.unsignedIntegerValue] = m;
-        }
+    size_t panelWidth = (size_t)[self.displayManager unnotchedPanelPixelsForDisplay:displayID].width;
+    BOOL hasExact = NO;
+    for (DDDisplayMode *mode in modes) {
+        // Two rendered pixels per panel pixel: the mirror needs no resampling.
+        BOOL exact = mode.logicalWidth * 2 == panelWidth;
+        hasExact |= exact;
+        [menu addItem:[self itemForMode:mode onDisplay:displayID type:nil best:exact current:mode == current
+                                 action:@selector(forceHiDPIClicked:)]];
     }
-    return out;
+    [menu addItem:[NSMenuItem separatorItem]];
+    if (hasExact) [menu addItem:[self infoItem:@"★ = pixel-exact (crispest)" image:nil]];
+    [menu addItem:[self infoItem:kLargerSizesHint image:nil]];
+    [menu addItem:[self infoItem:@"Comes back after a restart or reconnect" image:nil]];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [menu addItem:[self itemWithTitle:@"Stop Forced HiDPI" image:DDSymbol(@"arrow.uturn.backward")
+                               action:@selector(stopForcedHiDPI:) object:@(displayID)]];
+    return menu;
 }
 
-- (NSMenu *)buildModesSubmenuForDisplay:(CGDirectDisplayID)displayID
-                                  modes:(NSArray<DDDisplayMode *> *)modes {
-    NSMenu *submenu = [[NSMenu alloc] init];
-    submenu.autoenablesItems = NO;
+- (NSMenu *)modesMenuForDisplay:(CGDirectDisplayID)displayID {
+    NSMenu *menu = [self makeMenu];
+    [self addModeHeader:@[@"Looks Like", @"Type", @"Rate"] toMenu:menu];
 
-    NSFont *font = [NSFont menuFontOfSize:13];
-    NSFont *bold = [NSFont boldSystemFontOfSize:12];
-
-    NSMenuItem *header = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
-    header.attributedTitle = ddColumns(@[@"Looks Like", @"Type", @"Rate"], @[@(kModeTabType), @(kModeTabRate)],
-                                       bold, [NSColor secondaryLabelColor]);
-    header.enabled = NO;
-    [submenu addItem:header];
-    [submenu addItem:[NSMenuItem separatorItem]];
-
+    NSArray<DDDisplayMode *> *modes = [self listedModesForDisplay:displayID];
     CGSize native = [self.displayManager nativePanelPixelsForDisplay:displayID];
     DDDisplayMode *nativeMode = nil;
     for (DDDisplayMode *mode in modes) {
         if (mode.pixelWidth != (size_t)native.width || mode.pixelHeight != (size_t)native.height) continue;
         if (!nativeMode || (mode.isHiDPI && !nativeMode.isHiDPI)) nativeMode = mode;
     }
-    for (DDDisplayMode *mode in modes) {
-        NSString *rate = ddRateString(mode.refreshRate, @"-");
-        if (mode == nativeMode) rate = [rate stringByAppendingString:@"  ★"];
-        NSString *type = mode.isHiDPI ? @"HiDPI" : @"Standard";
-        NSString *logical = ddLogicalString(mode.logicalWidth, mode.logicalHeight);
-
-        NSMenuItem *item = [[NSMenuItem alloc]
-            initWithTitle:@""
-                   action:mode.isCurrent ? nil : @selector(switchMode:)
-            keyEquivalent:@""];
-        item.target = self;
-        item.enabled = !mode.isCurrent;
-        item.representedObject = @{ @"mode": mode, @"displayID": @(displayID) };
-        item.attributedTitle = ddColumns(@[logical, type, rate], @[@(kModeTabType), @(kModeTabRate)],
-                                         mode.isCurrent ? bold : font, nil);
-        if (mode.isCurrent) item.state = NSControlStateValueOn;
-        [submenu addItem:item];
-    }
+    for (DDDisplayMode *mode in modes)
+        [menu addItem:[self itemForMode:mode onDisplay:displayID type:mode.isHiDPI ? @"HiDPI" : @"Standard"
+                                   best:mode == nativeMode current:mode.isCurrent action:@selector(switchMode:)]];
 
     // Sizes the panel does not offer itself, reached by forcing HiDPI through a
     // virtual display. Same list, so there is one place to pick a size.
-    NSArray<DDDisplayMode *> *forceOptions = NSClassFromString(@"CGVirtualDisplay")
-        ? [self.displayManager forceHiDPIOptionsForDisplay:displayID] : @[];
-    if (forceOptions.count > 0) {
-        [submenu addItem:[NSMenuItem sectionHeaderWithTitle:@"Force HiDPI"]];
-        for (DDDisplayMode *mode in forceOptions) {
-            NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@""
-                action:@selector(forceHiDPIAtMode:) keyEquivalent:@""];
-            item.target = self;
-            item.representedObject = @{ @"displayID": @(displayID), @"mode": mode };
-            item.attributedTitle = ddColumns(@[ddLogicalString(mode.logicalWidth, mode.logicalHeight), @"Forced",
-                                               ddRateString(mode.refreshRate, @"-")],
-                                             @[@(kModeTabType), @(kModeTabRate)], font, nil);
-            [submenu addItem:item];
+    NSArray<DDDisplayMode *> *forced = [self.displayManager forceHiDPIOptionsForDisplay:displayID];
+    if (forced.count) [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Force HiDPI"]];
+    for (DDDisplayMode *mode in forced)
+        [menu addItem:[self itemForMode:mode onDisplay:displayID type:@"Forced" best:NO current:NO
+                                 action:@selector(forceHiDPIClicked:)]];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+    [menu addItem:[self infoItem:@"★ = panel-native (crispest)" image:nil]];
+    [menu addItem:[self infoItem:kLargerSizesHint image:nil]];
+    if (forced.count) [menu addItem:[self infoItem:@"Forced sizes come back after a restart" image:nil]];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [menu addItem:[self prefItem:@"Show Non-HiDPI Resolutions" key:kShowResolutions image:DDSymbol(@"eye")]];
+    BOOL installed = [HiDPIInjector isInstalledForDisplay:displayID];
+    [menu addItem:[self itemWithTitle:installed ? @"Remove Extra HiDPI Resolutions…" : @"Install Extra HiDPI Resolutions…"
+                                image:DDSymbol(@"sparkles")
+                               action:installed ? @selector(removeExtraResolutions:) : @selector(installExtraResolutions:)
+                               object:@(displayID)]];
+    return menu;
+}
+
+// One mode per size: the current one, or else the fastest and sharpest.
+- (NSArray<DDDisplayMode *> *)listedModesForDisplay:(CGDirectDisplayID)displayID {
+    NSMutableArray<DDDisplayMode *> *listed = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSNumber *> *positions = [NSMutableDictionary dictionary];
+    for (DDDisplayMode *mode in [self.displayManager modesForDisplay:displayID]) {
+        if (!mode.isCurrent && ((!mode.isHiDPI && !DDPreference(kShowResolutions)) || mode.logicalWidth < 1024)) continue;
+        NSString *key = [NSString stringWithFormat:@"%zux%zu_%d", mode.logicalWidth, mode.logicalHeight, mode.isHiDPI];
+        NSNumber *position = positions[key];
+        if (!position) {
+            positions[key] = @(listed.count);
+            [listed addObject:mode];
+            continue;
         }
+        DDDisplayMode *other = listed[position.unsignedIntegerValue];
+        BOOL better = mode.refreshRate > other.refreshRate ||
+                      (mode.refreshRate == other.refreshRate && mode.pixelWidth > other.pixelWidth);
+        if (mode.isCurrent || (better && !other.isCurrent)) listed[position.unsignedIntegerValue] = mode;
     }
-
-    [submenu addItem:[NSMenuItem separatorItem]];
-    [self addLabelToMenu:submenu title:@"★ = panel-native (crispest)"];
-    [self addLabelToMenu:submenu title:kLargerSizesHint];
-    if (forceOptions.count > 0)
-        [self addLabelToMenu:submenu title:@"Forced sizes come back after a restart"];
-    [submenu addItem:[NSMenuItem separatorItem]];
-    [submenu addItem:[self checkItemWithTitle:@"Show Non-HiDPI Resolutions" key:kShowResolutions symbol:@"eye"]];
-    BOOL installed = [[HiDPIInjector shared] isInstalledForDisplay:displayID];
-    [submenu addItem:[self actionItem:(installed ? @"Remove Extra HiDPI Resolutions\u2026"
-                                                 : @"Install Extra HiDPI Resolutions\u2026")
-                               action:(installed ? @selector(uninstallCrispHiDPI:) : @selector(installCrispHiDPI:))
-                            displayID:displayID symbol:@"sparkles"]];
-
-    return submenu;
-}
-
-- (void)addLabelToMenu:(NSMenu *)menu title:(NSString *)title {
-    [self addInfoRow:menu title:title image:nil];
-}
-
-- (void)addInfoRow:(NSMenu *)menu title:(NSString *)title image:(NSImage *)image {
-    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
-    item.enabled = NO;
-    item.image = image;
-    [menu addItem:item];
-}
-
-- (BOOL)pref:(NSString *)key {
-    return [[NSUserDefaults standardUserDefaults] boolForKey:key];
-}
-
-- (void)flipPref:(NSString *)key {
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    [defaults setBool:![defaults boolForKey:key] forKey:key];
+    return listed;
 }
 
 - (void)switchMode:(NSMenuItem *)sender {
-    NSDictionary *info = sender.representedObject;
-    DDDisplayMode *mode = info[@"mode"];
-    CGDirectDisplayID did = [info[@"displayID"] unsignedIntValue];
-
+    DDModeChoice *choice = sender.representedObject;
+    DDDisplayMode *mode = choice.mode;
     NSError *error = nil;
-    if ([self.displayManager setMode:mode forDisplay:did error:&error]) {
-        NSString *label = mode.isHiDPI ? @"HiDPI" : @"Standard";
-        NSMutableString *body = [NSMutableString stringWithFormat:
-            @"%@ %@", ddLogicalString(mode.logicalWidth, mode.logicalHeight), label];
-        if (mode.refreshRate > 0) {
-            [body appendFormat:@" %.0fHz", mode.refreshRate];
-        }
-        [self postNotification:@"Resolution Changed" body:body];
-    } else {
-        NSLog(@"DisplayDeck: Failed to set mode: %@", error);
-        [self postNotification:@"Resolution Change Failed"
-                          body:error.localizedDescription];
-    }
-}
-
-- (void)disableDisplay:(NSMenuItem *)sender {
-    CGDirectDisplayID did = [sender.representedObject unsignedIntValue];
-    NSString *name = [self.displayManager nameForDisplayID:did];
-
-    NSUInteger activeCount = 0;
-    for (DDDisplayInfo *d in [self.displayManager allDisplays]) {
-        if (d.isActive) activeCount++;
-    }
-    if (activeCount <= 1) {
-        [self postNotification:@"Cannot Disable"
-                          body:@"Refusing to disable the only active display."];
+    if (![self.displayManager setMode:mode forDisplay:choice.displayID error:&error]) {
+        [self postNotification:@"Resolution Change Failed" body:error.localizedDescription];
         return;
     }
-
-    BOOL strandRisk = CGDisplayIsBuiltin(did) && [self.displayManager hasExternalDisplay];
-    if (strandRisk || [self pref:kConfirmDisable]) {
-        NSString *info = strandRisk
-            ? @"While an external display is connected, macOS can only re-enable the built-in after you log out and back in - there is no in-app way to undo it."
-            : @"You can re-enable it from this menu.";
-        if (![self confirmDestructive:[NSString stringWithFormat:@"Disable “%@”?", name]
-                                 info:info
-                           actionName:@"Disable"]) {
-            return;
-        }
-    }
-
-    NSError *error = nil;
-    if ([self.displayManager disableDisplay:did error:&error]) {
-        [self postNotification:@"Display Disabled"
-                          body:[NSString stringWithFormat:@"%@ has been disabled.", name]];
-    } else {
-        NSLog(@"DisplayDeck: Failed to disable 0x%X: %@", did, error);
-        [self postNotification:@"Disable Failed"
-                          body:error.localizedDescription];
-    }
+    NSMutableString *body = [sizeString(mode.logicalWidth, mode.logicalHeight) mutableCopy];
+    [body appendString:mode.isHiDPI ? @" HiDPI" : @" Standard"];
+    if (mode.refreshRate > 0) [body appendFormat:@" %.0fHz", mode.refreshRate];
+    [self postNotification:@"Resolution Changed" body:body];
 }
 
-- (void)enableDisplay:(NSMenuItem *)sender {
-    CGDirectDisplayID did = [sender.representedObject unsignedIntValue];
-    NSString *name = [self.displayManager nameForDisplayID:did];
-    NSError *error = nil;
-    if ([self.displayManager enableDisplay:did error:&error]) {
-        [self postNotification:@"Display Enabled"
-                          body:[NSString stringWithFormat:@"%@ has been enabled.", name]];
-    } else {
-        NSLog(@"DisplayDeck: Failed to enable 0x%X: %@", did, error);
-        [NSApp activate];
-        NSAlert *alert = [[NSAlert alloc] init];
-        alert.messageText = [NSString stringWithFormat:@"Couldn’t re-enable “%@”", name];
-        alert.informativeText = @"macOS can only re-enable a display that was turned off while another display is connected by restarting your login session. Click “Log Out…” to do that now and restore it. You’ll be prompted to save any open work first.";
-        alert.alertStyle = NSAlertStyleWarning;
-        [alert addButtonWithTitle:@"Log Out…"];
-        [alert addButtonWithTitle:@"Cancel"];
-        if ([alert runModal] == NSAlertFirstButtonReturn) {
-            DDRequestLogout();
-        }
-    }
+- (void)forceHiDPIClicked:(NSMenuItem *)sender {
+    DDModeChoice *choice = sender.representedObject;
+    // Changing size while forced: let go of the current one first.
+    if ([self.displayManager isHiDPIForcedForDisplay:choice.displayID])
+        [self.displayManager stopForcedHiDPIForDisplay:choice.displayID error:NULL];
+    if (![self forceHiDPIOnDisplay:choice.displayID mode:choice.mode]) return;
+
+    DDDisplayMode *mode = choice.mode;
+    [NSUserDefaults.standardUserDefaults setObject:@{
+        @"vendor": @(CGDisplayVendorNumber(choice.displayID)), @"model": @(CGDisplayModelNumber(choice.displayID)),
+        @"width": @(mode.logicalWidth), @"height": @(mode.logicalHeight) } forKey:kForcedHiDPI];
+    [self postNotification:@"HiDPI Forced" body:[NSString stringWithFormat:@"HiDPI enabled for %@ at %@.",
+        [self.displayManager nameForDisplayID:choice.displayID], sizeString(mode.logicalWidth, mode.logicalHeight)]];
 }
 
-- (void)forceHiDPIAtMode:(NSMenuItem *)sender {
-    NSDictionary *info = sender.representedObject;
-    [self forceHiDPIOnDisplay:[info[@"displayID"] unsignedIntValue] mode:info[@"mode"] announce:YES];
+- (BOOL)forceHiDPIOnDisplay:(CGDirectDisplayID)displayID mode:(DDDisplayMode *)mode {
+    self.forceRestoreTried = YES;
+    NSError *error = nil;
+    if ([self.displayManager forceHiDPIForDisplay:displayID atMode:mode error:&error]) return YES;
+    DDLog(@"could not force HiDPI on display 0x%X: %@", displayID, error.localizedDescription);
+    [self postNotification:@"Force HiDPI Failed" body:error.localizedDescription];
+    return NO;
 }
 
 // The forced size is remembered per monitor model and put back at launch and
@@ -1910,280 +834,344 @@ static NSAttributedString *ddColumns(NSArray<NSString *> *cols, NSArray<NSNumber
     NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:kForcedHiDPI];
     if (!saved) return;
     DDDisplayInfo *match = nil;
-    for (DDDisplayInfo *d in [self.displayManager allDisplays]) {
-        if ([self.displayManager isHiDPIForcedForDisplay:d.displayID]) return;
-        if (d.isActive && CGDisplayVendorNumber(d.displayID) == [saved[@"vendor"] unsignedIntValue] &&
-            CGDisplayModelNumber(d.displayID) == [saved[@"model"] unsignedIntValue]) match = d;
+    for (DDDisplayInfo *display in [self.displayManager allDisplays]) {
+        if ([self.displayManager isHiDPIForcedForDisplay:display.displayID]) return;
+        if (display.isActive && CGDisplayVendorNumber(display.displayID) == [saved[@"vendor"] unsignedIntValue] &&
+            CGDisplayModelNumber(display.displayID) == [saved[@"model"] unsignedIntValue]) match = display;
     }
-    if (!match) { self.forceRestoreTried = NO; return; }
-    if (self.forceRestoreTried) return;
-    self.forceRestoreTried = YES;
+    if (!match) self.forceRestoreTried = NO;
+    if (!match || self.forceRestoreTried) return;
 
-    size_t width = [saved[@"width"] unsignedLongValue], height = [saved[@"height"] unsignedLongValue];
-    for (DDDisplayMode *option in [self.displayManager forceHiDPIOptionsForDisplay:match.displayID]) {
-        if (option.logicalWidth != width || option.logicalHeight != height) continue;
-        [self forceHiDPIOnDisplay:match.displayID mode:option announce:NO];
+    for (DDDisplayMode *mode in [self.displayManager forceHiDPIOptionsForDisplay:match.displayID]) {
+        if (mode.logicalWidth != [saved[@"width"] unsignedLongValue] ||
+            mode.logicalHeight != [saved[@"height"] unsignedLongValue]) continue;
+        [self forceHiDPIOnDisplay:match.displayID mode:mode];
         return;
     }
-}
-
-- (void)forceHiDPIOnDisplay:(CGDirectDisplayID)did mode:(DDDisplayMode *)mode announce:(BOOL)announce {
-    NSString *name = [self.displayManager nameForDisplayID:did];
-    // Changing size while forced: let go of the current one first.
-    if ([self.displayManager isHiDPIForcedForDisplay:did])
-        [self.displayManager stopForcedHiDPIForDisplay:did error:NULL];
-    [NSUserDefaults.standardUserDefaults setObject:@{
-        @"vendor": @(CGDisplayVendorNumber(did)), @"model": @(CGDisplayModelNumber(did)),
-        @"width": @(mode.logicalWidth), @"height": @(mode.logicalHeight) } forKey:kForcedHiDPI];
-    self.forceRestoreTried = YES;
-
-    __weak __typeof(self) weakSelf = self;
-    [self.displayManager forceHiDPIForDisplay:did atMode:mode
-                                   completion:^(BOOL success, NSError *error) {
-        __strong __typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf) return;
-        if (success) {
-            NSMutableString *body = [NSMutableString stringWithFormat:
-                @"HiDPI enabled for %@ at %@.",
-                name, ddLogicalString(mode.logicalWidth, mode.logicalHeight)];
-            if (announce) [strongSelf postNotification:@"HiDPI Forced" body:body];
-            [strongSelf rebuildMenu];
-        } else {
-            [NSUserDefaults.standardUserDefaults removeObjectForKey:kForcedHiDPI];
-            NSLog(@"DisplayDeck: Failed to force HiDPI for 0x%X: %@", did, error);
-            [strongSelf postNotification:@"Force HiDPI Failed"
-                                    body:error.localizedDescription];
-        }
-    }];
 }
 
 - (void)stopForcedHiDPI:(NSMenuItem *)sender {
-    CGDirectDisplayID did = [sender.representedObject unsignedIntValue];
-    NSString *name = [self.displayManager nameForDisplayID:did];
+    CGDirectDisplayID displayID = [sender.representedObject unsignedIntValue];
+    NSString *name = [self.displayManager nameForDisplayID:displayID];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:kForcedHiDPI];
+    NSError *error = nil;
+    if ([self.displayManager stopForcedHiDPIForDisplay:displayID error:&error])
+        [self postNotification:@"HiDPI Stopped"
+                          body:[NSString stringWithFormat:@"Restored native rendering for %@.", name]];
+    else
+        [self postNotification:@"Stop Forced HiDPI Failed" body:error.localizedDescription];
+}
+
+- (void)installExtraResolutions:(NSMenuItem *)sender {
+    CGDirectDisplayID displayID = [sender.representedObject unsignedIntValue];
+    NSString *name = [self.displayManager nameForDisplayID:displayID];
+    NSMutableString *sizes = [NSMutableString string];
+    for (NSValue *size in [HiDPIInjector resolutionsForDisplay:displayID])
+        [sizes appendFormat:@"  \u2022 %@\n", sizeString((size_t)size.sizeValue.width, (size_t)size.sizeValue.height)];
+
+    if (![self ask:[NSString stringWithFormat:@"Install extra HiDPI resolutions on “%@”?", name]
+              info:[NSString stringWithFormat:
+                    @"Writes /Library/Displays/…/DisplayVendorID-%x/DisplayProductID-%x "
+                    @"with these logical resolutions as native HiDPI modes:\n\n%@\n"
+                    @"Requires your admin password and a restart to activate. You can undo "
+                    @"via the same menu afterwards.",
+                    CGDisplayVendorNumber(displayID), CGDisplayModelNumber(displayID), sizes]
+             style:NSAlertStyleInformational action:@"Install" cancel:@"Cancel"]) return;
 
     NSError *error = nil;
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:kForcedHiDPI];
-    if ([self.displayManager stopForcedHiDPIForDisplay:did error:&error]) {
-        [self postNotification:@"HiDPI Stopped"
-                          body:[NSString stringWithFormat:
-                                @"Restored native rendering for %@.", name]];
-        [self rebuildMenu];
-    } else {
-        NSLog(@"DisplayDeck: Failed to stop forced HiDPI for 0x%X: %@", did, error);
-    }
+    if ([HiDPIInjector installForDisplay:displayID error:&error])
+        [self offerRestartWithMessage:[NSString stringWithFormat:@"Extra HiDPI resolutions installed for “%@”.", name]];
+    else
+        [self extraResolutionsFailed:@"Install Failed" error:error];
 }
 
-- (void)installCrispHiDPI:(NSMenuItem *)sender {
-    CGDirectDisplayID did = [sender.representedObject unsignedIntValue];
-    NSString *name = [self.displayManager nameForDisplayID:did];
+- (void)removeExtraResolutions:(NSMenuItem *)sender {
+    CGDirectDisplayID displayID = [sender.representedObject unsignedIntValue];
+    NSString *name = [self.displayManager nameForDisplayID:displayID];
+    if (![self ask:[NSString stringWithFormat:@"Remove extra HiDPI resolutions for “%@”?", name]
+              info:@"Requires your admin password. A restart is needed to fully return to the macOS defaults."
+             style:NSAlertStyleWarning action:@"Remove" cancel:@"Cancel"]) return;
 
-    NSArray<NSValue *> *presets = [[HiDPIInjector shared] defaultResolutionsForDisplay:did];
-
-    NSMutableString *list = [NSMutableString string];
-    for (NSValue *v in presets) {
-        NSSize s = v.sizeValue;
-        [list appendFormat:@"  \u2022 %d \u00D7 %d\n", (int)s.width, (int)s.height];
-    }
-
-    [NSApp activate];
-
-    NSAlert *alert = [[NSAlert alloc] init];
-    alert.messageText = [NSString stringWithFormat:
-        @"Install extra HiDPI resolutions on \"%@\"?", name];
-    alert.informativeText = [NSString stringWithFormat:
-        @"Writes /Library/Displays/…/DisplayVendorID-%x/DisplayProductID-%x "
-        @"with these logical resolutions as native HiDPI modes:\n\n%@\n"
-        @"Requires your admin password and a reboot to activate. You can undo "
-        @"via the same menu afterwards.",
-        CGDisplayVendorNumber(did), CGDisplayModelNumber(did), list];
-    alert.alertStyle = NSAlertStyleInformational;
-    [alert addButtonWithTitle:@"Install"];
-    [alert addButtonWithTitle:@"Cancel"];
-    if ([alert runModal] != NSAlertFirstButtonReturn) return;
-
-    __weak __typeof(self) weakSelf = self;
-    [[HiDPIInjector shared] installForDisplay:did resolutions:presets
-                                   completion:^(BOOL ok, NSError *err) {
-        __strong __typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf) return;
-        if (!ok) {
-            NSLog(@"DisplayDeck: HiDPI install failed: %@", err);
-            if (err.code != -128) {
-                [strongSelf postNotification:@"Install Failed"
-                                        body:err.localizedDescription];
-            }
-            return;
-        }
-        [strongSelf rebuildMenu];
-        [strongSelf offerRebootWithMessage:
-            [NSString stringWithFormat:
-             @"Extra HiDPI resolutions installed for \"%@\".", name]];
-    }];
+    NSError *error = nil;
+    if ([HiDPIInjector uninstallForDisplay:displayID error:&error])
+        [self offerRestartWithMessage:[NSString stringWithFormat:@"Extra HiDPI resolutions removed for “%@”.", name]];
+    else
+        [self extraResolutionsFailed:@"Remove Failed" error:error];
 }
 
-- (void)uninstallCrispHiDPI:(NSMenuItem *)sender {
-    CGDirectDisplayID did = [sender.representedObject unsignedIntValue];
-    NSString *name = [self.displayManager nameForDisplayID:did];
+- (void)extraResolutionsFailed:(NSString *)title error:(NSError *)error {
+    if (DDErrorIsCancellation(error)) return;
+    DDLog(@"%@: %@", title, error.localizedDescription);
+    [self postNotification:title body:error.localizedDescription];
+}
 
-    if (![self confirmDestructive:[NSString stringWithFormat:
-                                   @"Remove extra HiDPI resolutions for \"%@\"?", name]
-                             info:@"Requires admin password. A reboot is needed "
-                                  @"to fully revert to macOS defaults."
-                       actionName:@"Remove"]) {
+#pragma mark - Windows
+
+- (void)addWindowItemsToMenu:(NSMenu *)menu {
+    if (!DDAXTrusted()) {
+        NSMenuItem *grant = [self itemWithTitle:@"Enable Snapping…" image:DDSymbol(@"macwindow.badge.plus")
+                                         action:@selector(grantWindowAccess:) object:nil];
+        grant.toolTip = @"Grant Accessibility permission to snap windows";
+        [menu addItem:grant];
         return;
     }
 
-    __weak __typeof(self) weakSelf = self;
-    [[HiDPIInjector shared] uninstallForDisplay:did
-                                     completion:^(BOOL ok, NSError *err) {
-        __strong __typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf) return;
-        if (!ok) {
-            NSLog(@"DisplayDeck: HiDPI uninstall failed: %@", err);
-            if (err.code != -128) {
-                [strongSelf postNotification:@"Remove Failed"
-                                        body:err.localizedDescription];
-            }
-            return;
-        }
-        [strongSelf rebuildMenu];
-        [strongSelf offerRebootWithMessage:
-            [NSString stringWithFormat:
-             @"Extra HiDPI resolutions removed for \"%@\".", name]];
-    }];
+    NSMenu *snap = [self makeMenu], *arrange = [self makeMenu];
+    for (DDSnap i = 0; i < DDSnapCount; i++)
+        [self addCommand:DDSnapCommands[i] tag:i image:DDSnapGlyph(i) action:@selector(snapWindow:)
+               modifiers:0 toMenu:snap];
+    [snap addItem:[NSMenuItem separatorItem]];
+    [snap addItem:[self prefItem:@"Snap by Dragging" key:kSnapDrag image:DDGlyphSymbol(@"hand.draw")]];
+    [snap addItem:[self prefItem:@"Keyboard Shortcuts (⌃⌥)" key:kSnapShortcuts image:DDGlyphSymbol(@"keyboard")]];
+    for (DDArrange i = 0; i < DDArrangeCount; i++)
+        [self addCommand:DDArrangeCommands[i] tag:i image:DDArrangeGlyph(i) action:@selector(arrangeWindows:)
+               modifiers:NSEventModifierFlagShift toMenu:arrange];
+    [menu addItem:[self itemWithTitle:@"Snap Window" symbol:@"macwindow.on.rectangle" submenu:snap]];
+    [menu addItem:[self itemWithTitle:@"Arrange Windows" symbol:@"square.grid.2x2" submenu:arrange]];
 }
 
-- (void)offerRebootWithMessage:(NSString *)message {
-    [NSApp activate];
-
-    NSAlert *alert = [[NSAlert alloc] init];
-    alert.messageText = message;
-    alert.informativeText = @"The change applies only after a reboot. Would you "
-                             @"like to restart now?";
-    alert.alertStyle = NSAlertStyleInformational;
-    [alert addButtonWithTitle:@"Restart Now"];
-    [alert addButtonWithTitle:@"Later"];
-    if ([alert runModal] != NSAlertFirstButtonReturn) return;
-
-    NSAppleScript *as = [[NSAppleScript alloc] initWithSource:
-        @"tell application \"System Events\" to restart"];
-    NSDictionary *asErr = nil;
-    [as executeAndReturnError:&asErr];
-    if (asErr) NSLog(@"DisplayDeck: restart script error: %@", asErr);
+- (void)addCommand:(DDWindowCommand)command tag:(NSInteger)tag image:(NSImage *)image action:(SEL)action
+         modifiers:(NSEventModifierFlags)modifiers toMenu:(NSMenu *)menu {
+    if (command.startsGroup) [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *item = [self itemWithTitle:@(command.title) image:image action:action object:nil];
+    item.tag = tag;
+    item.keyEquivalent = [NSString stringWithCharacters:&command.menuKey length:1];
+    item.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagOption | modifiers;
+    [menu addItem:item];
 }
 
-- (void)enableLoginItemOnFirstRun {
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    if ([defaults boolForKey:kDidSetupLogin]) return;
-    [defaults setBool:YES forKey:kDidSetupLogin];
-
-    SMAppService *service = [SMAppService mainAppService];
-    if (service.status != SMAppServiceStatusEnabled) {
-        NSError *error = nil;
-        if (![service registerAndReturnError:&error]) {
-            NSLog(@"DisplayDeck: default login-item registration failed: %@", error);
-        }
-    }
+- (void)snapWindow:(NSMenuItem *)sender {
+    [WindowManager.shared snap:sender.tag];
 }
 
-- (void)toggleLoginItem:(NSMenuItem *)sender {
-    SMAppService *service = [SMAppService mainAppService];
-    NSError *error = nil;
-
-    if (service.status == SMAppServiceStatusEnabled) {
-        if (![service unregisterAndReturnError:&error]) {
-            NSLog(@"DisplayDeck: Failed to unregister login item: %@", error);
-        }
-    } else {
-        if (![service registerAndReturnError:&error]) {
-            NSLog(@"DisplayDeck: Failed to register login item: %@", error);
-            if (service.status == SMAppServiceStatusRequiresApproval) {
-                [SMAppService openSystemSettingsLoginItems];
-            }
-        }
-    }
-
-    sender.state = (service.status == SMAppServiceStatusEnabled)
-                   ? NSControlStateValueOn : NSControlStateValueOff;
+- (void)arrangeWindows:(NSMenuItem *)sender {
+    [WindowManager.shared arrange:sender.tag];
 }
 
-- (void)toggleCheckSetting:(NSMenuItem *)sender {
-    NSString *key = sender.representedObject;
-    [self flipPref:key];
-    sender.state = [self pref:key] ? NSControlStateValueOn : NSControlStateValueOff;
-    [self prefChanged:key];
+- (void)grantWindowAccess:(id)sender {
+    (void)sender;
+    DDAXRequestTrust();
 }
 
-- (void)prefChanged:(NSString *)key {
-    if ([key isEqualToString:kShowResolutions]) [self rebuildMenu];
-    if ([key isEqualToString:kAutoManage] && [self pref:kAutoManage]) {
-        [self performAutoDisableIfNeeded];
+#pragma mark - Transparency
+
+- (void)addTransparencyToMenu:(NSMenu *)menu {
+    WindowTransparency *transparency = WindowTransparency.shared;
+    NSString *unsupported = WindowTransparency.unsupportedReason;
+    if (unsupported || transparency.loadingBackend) {
+        [menu addItem:[self infoItem:unsupported ?: @"Loading…"
+                               image:DDSymbol(unsupported ? @"exclamationmark.triangle" : @"circle.dotted")]];
+        return;
     }
-    if ([key isEqualToString:kSharpenShader]) [Sharpen shared].usesShader = [self pref:kSharpenShader];
-    else if ([key hasPrefix:@"Sharpen"]) [[Sharpen shared] reapply];
-    if ([key isEqualToString:kDisableDithering]) [Dithering setDisabled:[self pref:kDisableDithering]];
-    if ([key isEqualToString:kTransparencyEnabled])
-        [WindowTransparency shared].enabled = [self pref:kTransparencyEnabled];
-    if ([key isEqualToString:kFrostedBlur]) {
-        [WindowTransparency shared].frostedBlur = [self pref:kFrostedBlur];
-        [[WindowTransparency shared] reapplyBlurForAllWindows];
+    if (![transparency backendAvailable]) {
+        [menu addItem:[self itemWithTitle:@"Load Dock Helper…" image:DDSymbol(@"exclamationmark.triangle")
+                                   action:@selector(loadTransparency:) object:nil]];
+        return;
     }
-    if ([key isEqualToString:kSnapDrag]) {
-        [[WindowManager shared] setDragSnapEnabled:[self pref:kSnapDrag]];
+
+    NSArray<DDAppWindows *> *apps = [transparency appsWithWindows];
+    if (apps.count == 0) [menu addItem:[self infoItem:@"No windows" image:DDSymbol(@"macwindow")]];
+    if (transparency.applyFailing)
+        [menu addItem:[self infoItem:@"Changes aren't applying" image:DDSymbol(@"exclamationmark.triangle")]];
+    for (DDAppWindows *app in apps) {
+        DDMenuRow *row = [DDMenuRow sliderRow:app.name
+            icon:[NSRunningApplication runningApplicationWithProcessIdentifier:app.pid].icon
+            value:app.alpha min:0.2 max:1 tag:app.pid target:self action:@selector(opacitySliderChanged:) accessories:@[
+                [DDRowToggle toggleWithSymbol:@"pip.enter" onSymbol:@"pip.exit" on:[WindowPiP.shared isActiveForApp:app.pid]
+                    tag:app.pid target:self action:@selector(togglePiP:) tooltip:@"Picture in Picture"],
+                [DDRowToggle toggleWithSymbol:@"pin" onSymbol:@"pin.fill" on:app.pinned
+                    tag:app.pid target:self action:@selector(togglePin:) tooltip:@"Keep on Top"]]
+            submenu:nil];
+        [row setIconResetsSliderTo:1 tooltip:@"Click to reset to 100%"];
+        [menu addItem:[row menuItem]];
     }
-    if ([key isEqualToString:kSnapShortcuts]) {
-        [[WindowManager shared] setHotkeysEnabled:[self pref:kSnapShortcuts]];
-    }
+
+    [menu addItem:[NSMenuItem separatorItem]];
+    DDMenuRow *all = [DDMenuRow sliderRow:@"All Apps" icon:DDSymbol(@"square.on.square")
+        value:transparency.alphaForAllApps min:0.2 max:1 tag:0
+        target:self action:@selector(allOpacitySliderChanged:) accessories:@[
+            [self prefToggle:DDTransparencyBlurKey symbol:@"drop" onSymbol:@"drop.fill" tooltip:@"Frosted glass blur"],
+            [self prefToggle:DDTransparencyEnabledKey symbol:@"eye.slash" onSymbol:@"eye"
+                     tooltip:@"Transparency on or off"]]
+        submenu:nil];
+    [all setIconTarget:self action:@selector(resetAllOpacity:) tooltip:@"Click to reset every app to 100%"];
+    [menu addItem:[all menuItem]];
 }
 
-- (BOOL)confirmDestructive:(NSString *)message
-                      info:(NSString *)info
-                actionName:(NSString *)actionName {
-    [NSApp activate];
-
-    NSAlert *alert = [[NSAlert alloc] init];
-    alert.messageText = message;
-    alert.informativeText = info;
-    alert.alertStyle = NSAlertStyleWarning;
-    [alert addButtonWithTitle:actionName];
-    [alert addButtonWithTitle:@"Cancel"];
-
-    return [alert runModal] == NSAlertFirstButtonReturn;
+- (void)loadTransparency:(id)sender {
+    (void)sender;
+    [WindowTransparency.shared loadBackend];
 }
 
-- (void)performAutoDisableIfNeeded {
-    if (![self pref:kAutoManage]) return;
-
-    DDDisplayInfo *builtIn = [self.displayManager builtInDisplay];
-    if (!builtIn || !builtIn.isActive) return;
-    if (![self.displayManager hasExternalDisplay]) return;
-
-    NSError *error = nil;
-    if ([self.displayManager disableDisplay:builtIn.displayID error:&error]) {
-        [self postNotification:@"Built-in Display Disabled"
-                          body:@"External monitor detected."
-                    identifier:kAutoManageNotifID];
-    } else {
-        NSLog(@"DisplayDeck: Auto-disable failed: %@", error);
-    }
+- (void)opacitySliderChanged:(NSSlider *)sender {
+    [WindowTransparency.shared setAlpha:sender.floatValue forApp:(pid_t)sender.tag];
 }
 
-- (void)performAutoReenableIfNeeded {
-    if (![self pref:kAutoManage]) return;
+- (void)allOpacitySliderChanged:(NSSlider *)sender {
+    [WindowTransparency.shared setAlphaForAllApps:sender.floatValue];
+}
 
-    DDDisplayInfo *builtIn = [self.displayManager builtInDisplay];
-    if (!builtIn) return;
-    if (builtIn.isActive) return;
-    if ([self.displayManager hasExternalDisplay]) return;
+- (void)resetAllOpacity:(id)sender {
+    (void)sender;
+    [WindowTransparency.shared setAlphaForAllApps:1];
+    [self refreshOpenMenu];
+}
 
-    NSError *error = nil;
-    if ([self.displayManager enableDisplay:builtIn.displayID error:&error]) {
-        [self postNotification:@"Built-in Display Re-enabled"
-                          body:@"No external monitor detected."
-                    identifier:kAutoManageNotifID];
-    } else {
-        NSLog(@"DisplayDeck: Auto-reenable failed: %@", error);
+- (void)togglePin:(DDRowToggle *)sender {
+    if (![WindowTransparency.shared setPinned:sender.on forApp:(pid_t)sender.tag]) sender.on = !sender.on;
+}
+
+- (void)togglePiP:(DDRowToggle *)sender {
+    if (DDAXTrusted()) {
+        sender.on = [WindowPiP.shared toggleForApp:(pid_t)sender.tag];
+        return;
     }
+    DDAXRequestTrust();
+    sender.on = NO;
+}
+
+#pragma mark - Text smoothing
+
+- (NSMenuItem *)textSmoothingItem {
+    NSMenu *levels = nil;
+    if (TextSmoothing.hasLevels) {
+        levels = [self makeMenu];
+        [self addLevels:@[@"Light", @"Medium", @"Strong"] current:TextSmoothing.level
+                 action:@selector(setTextSmoothingLevel:) toMenu:levels];
+    }
+    NSButton *logOut = [NSButton buttonWithImage:DDTintedSymbol(@"rectangle.portrait.and.arrow.right", NSColor.secondaryLabelColor)
+                                          target:self action:@selector(logOutToApply:)];
+    logOut.bordered = NO;
+    logOut.toolTip = @"Text Smoothing changes apply after you log back in. Click to log out.";
+    return [[DDMenuRow switchRow:@"Text Smoothing" symbol:@"textformat.size" on:TextSmoothing.enabled target:self
+                          action:@selector(textSmoothingToggled:) submenu:levels accessory:logOut] menuItem];
+}
+
+- (void)textSmoothingToggled:(NSSwitch *)sender {
+    TextSmoothing.enabled = sender.state == NSControlStateValueOn;
+}
+
+- (void)setTextSmoothingLevel:(NSMenuItem *)sender {
+    TextSmoothing.level = sender.tag;
+}
+
+- (void)logOutToApply:(id)sender {
+    (void)sender;
+    DDAfterMenuCloses(self.mainMenu, ^{
+        if ([self ask:@"Log out now?" info:@"Text Smoothing changes apply after you log back in. Apps with unsaved work will ask you about it first."
+                style:NSAlertStyleWarning action:@"Log Out" cancel:@"Cancel"]) [self logOut];
+    });
+}
+
+#pragma mark - Remote access
+
+- (NSMenuItem *)remoteItem {
+    NSMenu *menu = [self makeMenu];
+    self.remoteMenu = menu;
+    [self fillRemoteMenu:menu];
+    return [[DDMenuRow switchRow:@"Remote Access" symbol:@"network" on:RemoteAccess.shared.isEnabled target:self
+                          action:@selector(remoteAccessToggled:) submenu:menu accessory:nil] menuItem];
+}
+
+- (void)refreshRemoteMenu {
+    if (!self.menuIsOpen || self.relayField.currentEditor) return;
+    [self.remoteMenu removeAllItems];
+    [self fillRemoteMenu:self.remoteMenu];
+    DDFinishMenu(self.remoteMenu);
+}
+
+- (void)fillRemoteMenu:(NSMenu *)menu {
+    RemoteAccess *remote = RemoteAccess.shared;
+    [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Relay"]];
+    DDMenuRow *relay = [DDMenuRow fieldRow:remote.relay.endpoint ?: @"" placeholder:@"tunnel@host:22"
+                                    target:self action:@selector(relayFieldChanged:)];
+    self.relayField = relay.field;
+    [menu addItem:[relay menuItem]];
+
+    NSString *state, *symbol;
+    if (!remote.relay)          { state = @"Set the relay above"; symbol = @"exclamationmark.triangle"; }
+    else if (!remote.isEnabled) { state = @"Off";                 symbol = @"circle"; }
+    else if (remote.connected)  { state = @"Connected";           symbol = @"circle.fill"; }
+    else if (remote.lastError)  { state = remote.lastError;       symbol = @"exclamationmark.triangle"; }
+    else                        { state = @"Connecting…";         symbol = @"circle.dotted"; }
+    [menu addItem:[self infoItem:state image:DDSymbol(symbol)]];
+    if (remote.relay)
+        [menu addItem:[self infoItem:[NSString stringWithFormat:@"This Mac, ssh %d, vnc %d", remote.sshPort, remote.vncPort]
+                               image:DDSymbol(@"desktopcomputer")]];
+    [menu addItem:[self itemWithTitle:@"Copy This Mac's Relay Key" image:DDSymbol(@"key")
+                               action:@selector(copyRelayKey:) object:nil]];
+    NSMenuItem *awake = [self itemWithTitle:@"Keep Awake While On" image:DDSymbol(@"powersleep")
+                                     action:@selector(toggleRemoteKeepAwake:) object:nil];
+    awake.state = remote.keepAwake ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:awake];
+
+    [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Connect to a Mac"]];
+    if (remote.peersError)
+        [menu addItem:[self infoItem:remote.peersError image:DDSymbol(@"exclamationmark.triangle")]];
+    else if (remote.peers.count == 0)
+        [menu addItem:[self infoItem:@"No Macs found" image:DDSymbol(@"magnifyingglass")]];
+    for (DDPeer *peer in remote.peers) {
+        BOOL isThisMac = peer.sshPort == remote.sshPort;
+        [menu addItem:[self infoItem:isThisMac ? [peer.name stringByAppendingString:@" (this Mac)"] : peer.name
+                               image:DDSymbol(peer.online ? @"circle.fill" : @"circle")]];
+        if (isThisMac) continue;
+        if (peer.vncPort)
+            [menu addItem:[self itemWithTitle:@"Screen Share" image:DDSymbol(@"display")
+                                       action:@selector(connectScreenShare:) object:peer]];
+        [menu addItem:[self itemWithTitle:@"SSH" image:DDSymbol(@"terminal")
+                                   action:@selector(connectSSH:) object:peer]];
+        [menu addItem:[self itemWithTitle:@"Files" image:DDSymbol(@"folder")
+                                   action:@selector(connectSFTP:) object:peer]];
+    }
+    [menu addItem:[self itemWithTitle:@"Refresh" image:DDSymbol(@"arrow.clockwise")
+                               action:@selector(refreshPeers:) object:nil]];
+}
+
+- (void)remoteAccessToggled:(NSSwitch *)sender {
+    if (sender.state != NSControlStateValueOn) {
+        [RemoteAccess.shared disable];
+        [self refreshRemoteMenu];
+        return;
+    }
+    // Turning it on may ask for a password, which cannot be typed while a menu is open.
+    DDAfterMenuCloses(self.mainMenu, ^{ [RemoteAccess.shared enable]; });
+}
+
+- (void)relayFieldChanged:(NSTextField *)sender {
+    if (![RemoteAccess.shared setRelayEndpoint:sender.stringValue]) NSBeep();
+}
+
+- (void)copyRelayKey:(id)sender {
+    (void)sender;
+    NSString *lines = RemoteAccess.shared.authorizedKeysLines;
+    if (!lines) {
+        [self postNotification:@"Remote Access" body:@"Could not create this Mac's key."];
+        return;
+    }
+    [NSPasteboard.generalPasteboard clearContents];
+    [NSPasteboard.generalPasteboard setString:lines forType:NSPasteboardTypeString];
+}
+
+- (void)toggleRemoteKeepAwake:(id)sender {
+    (void)sender;
+    RemoteAccess.shared.keepAwake = !RemoteAccess.shared.keepAwake;
+}
+
+- (void)connectScreenShare:(NSMenuItem *)sender {
+    [RemoteAccess.shared screenSharePeer:sender.representedObject];
+}
+
+- (void)connectSSH:(NSMenuItem *)sender {
+    [RemoteAccess.shared sshPeer:sender.representedObject];
+}
+
+- (void)connectSFTP:(NSMenuItem *)sender {
+    [RemoteAccess.shared sftpPeer:sender.representedObject];
+}
+
+- (void)refreshPeers:(id)sender {
+    (void)sender;
+    [RemoteAccess.shared refreshPeers];
 }
 
 @end

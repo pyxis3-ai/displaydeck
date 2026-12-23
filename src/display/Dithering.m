@@ -1,4 +1,5 @@
 #import "Dithering.h"
+#import "DDUtil.h"
 #import <IOKit/IOKitLib.h>
 
 static NSString *const kDitherProperty = @"enableDither";
@@ -31,7 +32,7 @@ static NSString *const kDitherProperty = @"enableDither";
     [self forEachFramebuffer:^(io_registry_entry_t entry) {
         kern_return_t result = IORegistryEntrySetCFProperty(entry, (__bridge CFStringRef)kDitherProperty,
                                                             disabled ? kCFBooleanFalse : kCFBooleanTrue);
-        if (result != KERN_SUCCESS) NSLog(@"DisplayDeck: could not change dithering: 0x%x", result);
+        if (result != KERN_SUCCESS) DDLog(@"could not change dithering: 0x%x", result);
     }];
 }
 

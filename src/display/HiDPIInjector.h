@@ -5,18 +5,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface HiDPIInjector : NSObject
 
-+ (instancetype)shared;
-
-- (NSArray<NSValue *> *)defaultResolutionsForDisplay:(CGDirectDisplayID)displayID;
-
-- (BOOL)isInstalledForDisplay:(CGDirectDisplayID)displayID;
-
-- (void)installForDisplay:(CGDirectDisplayID)displayID
-              resolutions:(NSArray<NSValue *> *)sizes
-               completion:(void (^)(BOOL ok, NSError * _Nullable err))completion;
-
-- (void)uninstallForDisplay:(CGDirectDisplayID)displayID
-                 completion:(void (^)(BOOL ok, NSError * _Nullable err))completion;
+// The "looks like" sizes that installing adds.
++ (NSArray<NSValue *> *)resolutionsForDisplay:(CGDirectDisplayID)displayID;
++ (BOOL)isInstalledForDisplay:(CGDirectDisplayID)displayID;
++ (BOOL)installForDisplay:(CGDirectDisplayID)displayID error:(NSError **)error;
++ (BOOL)uninstallForDisplay:(CGDirectDisplayID)displayID error:(NSError **)error;
 
 @end
 

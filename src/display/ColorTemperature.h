@@ -7,6 +7,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (instancetype)shared;
 
+// How far into the night `hour` (0-24) is: 0 by day, 1 at night, in between at dusk and dawn.
++ (float)nightStrengthAtHour:(double)hour;
+
 @property (nonatomic) BOOL autoEnabled;
 
 - (float)warmthForDisplay:(CGDirectDisplayID)displayID;

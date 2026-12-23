@@ -10,89 +10,105 @@ void DDAXRequestTrust(void) {
     AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
 }
 
-BOOL DDAXCopyFrame(AXUIElementRef window, CGRect *outFrame) {
-    CFTypeRef pv = NULL, sv = NULL;
-    CGPoint p; CGSize s;
-    if (AXUIElementCopyAttributeValue(window, kAXPositionAttribute, &pv) != kAXErrorSuccess) return NO;
-    if (AXUIElementCopyAttributeValue(window, kAXSizeAttribute, &sv) != kAXErrorSuccess) {
-        CFRelease(pv);
-        return NO;
-    }
-    BOOL ok = AXValueGetValue(pv, kAXValueCGPointType, &p) &&
-              AXValueGetValue(sv, kAXValueCGSizeType, &s);
-    CFRelease(pv); CFRelease(sv);
-    if (ok) *outFrame = CGRectMake(p.x, p.y, s.width, s.height);
-    return ok;
+static id systemWideElement(void) {
+    return CFBridgingRelease(AXUIElementCreateSystemWide());
 }
 
-void DDAXSetFrame(AXUIElementRef window, CGRect frame) {
-    AXValueRef pos = AXValueCreate(kAXValueCGPointType, &frame.origin);
-    AXValueRef siz = AXValueCreate(kAXValueCGSizeType, &frame.size);
-    AXUIElementSetAttributeValue(window, kAXPositionAttribute, pos);
-    AXUIElementSetAttributeValue(window, kAXSizeAttribute, siz);
-    AXUIElementSetAttributeValue(window, kAXPositionAttribute, pos);
-    CFRelease(pos); CFRelease(siz);
+void DDAXLimitWaits(void) {
+    AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)systemWideElement(), 1.0f);
 }
 
-void DDAXRaise(AXUIElementRef window) {
-    AXUIElementPerformAction(window, kAXRaiseAction);
+// Another app fills these in, so the type is checked before it is used.
+static id copyAttribute(AXUIElementRef element, CFStringRef name, CFTypeID type) {
+    CFTypeRef value = NULL;
+    if (AXUIElementCopyAttributeValue(element, name, &value) != kAXErrorSuccess || !value) return nil;
+    id object = CFBridgingRelease(value);
+    return CFGetTypeID((__bridge CFTypeRef)object) == type ? object : nil;
 }
 
-void DDAXActivateApp(pid_t pid) {
-    AXUIElementRef app = AXUIElementCreateApplication(pid);
-    if (!app) return;
-    AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
-    CFRelease(app);
+static BOOL copyFrame(AXUIElementRef window, CGRect *frame) {
+    id position = copyAttribute(window, kAXPositionAttribute, AXValueGetTypeID());
+    id size = copyAttribute(window, kAXSizeAttribute, AXValueGetTypeID());
+    return position && size &&
+           AXValueGetValue((__bridge AXValueRef)position, kAXValueCGPointType, &frame->origin) &&
+           AXValueGetValue((__bridge AXValueRef)size, kAXValueCGSizeType, &frame->size);
 }
 
-#pragma mark - Managed window enumeration
+static BOOL isStandardWindow(AXUIElementRef window) {
+    return [copyAttribute(window, kAXRoleAttribute, CFStringGetTypeID()) isEqual:(__bridge NSString *)kAXWindowRole] &&
+           [copyAttribute(window, kAXSubroleAttribute, CFStringGetTypeID()) isEqual:(__bridge NSString *)kAXStandardWindowSubrole] &&
+           ![copyAttribute(window, kAXMinimizedAttribute, CFBooleanGetTypeID()) boolValue];
+}
 
 @interface DDManagedWindow ()
+@property (nonatomic, strong) id element;
 @property (nonatomic) NSInteger zIndex;
-- (instancetype)initWithWindow:(AXUIElementRef)window pid:(pid_t)pid frame:(CGRect)frame;
 @end
 
-@implementation DDManagedWindow {
-    AXUIElementRef _window;
-}
+@implementation DDManagedWindow
 
-- (instancetype)initWithWindow:(AXUIElementRef)window pid:(pid_t)pid frame:(CGRect)frame {
+// nil when `element` is nil or has no size to work with.
+- (instancetype)initWithElement:(id)element {
     self = [super init];
-    if (self) {
-        _window = (AXUIElementRef)CFRetain(window);
-        _pid = pid;
-        _frame = frame;
-    }
+    if (!self || !element) return nil;
+    _element = element;
+    if (AXUIElementGetPid((__bridge AXUIElementRef)element, &_pid) != kAXErrorSuccess ||
+        !copyFrame((__bridge AXUIElementRef)element, &_frame) || CGRectIsEmpty(_frame)) return nil;
     return self;
 }
 
-- (void)dealloc { if (_window) CFRelease(_window); }
-- (AXUIElementRef)window { return _window; }
+- (id)copyWithZone:(NSZone *)zone { (void)zone; return self; }
+- (NSUInteger)hash { return [self.element hash]; }
+- (BOOL)isEqual:(id)other {
+    return [other isKindOfClass:DDManagedWindow.class] && [self.element isEqual:[other element]];
+}
+
+- (BOOL)getCurrentFrame:(CGRect *)frame {
+    return copyFrame((__bridge AXUIElementRef)self.element, frame);
+}
+
+- (void)moveTo:(CGRect)frame {
+    AXUIElementRef window = (__bridge AXUIElementRef)self.element;
+    id position = CFBridgingRelease(AXValueCreate(kAXValueCGPointType, &frame.origin));
+    id size = CFBridgingRelease(AXValueCreate(kAXValueCGSizeType, &frame.size));
+    // macOS shrinks a window that would hang off the screen, so it is moved
+    // first, and again in case the new size pushed it back.
+    AXUIElementSetAttributeValue(window, kAXPositionAttribute, (__bridge CFTypeRef)position);
+    AXUIElementSetAttributeValue(window, kAXSizeAttribute, (__bridge CFTypeRef)size);
+    AXUIElementSetAttributeValue(window, kAXPositionAttribute, (__bridge CFTypeRef)position);
+}
+
+- (void)bringToFront {
+    AXUIElementPerformAction((__bridge AXUIElementRef)self.element, kAXRaiseAction);
+    id app = CFBridgingRelease(AXUIElementCreateApplication(self.pid));
+    AXUIElementSetAttributeValue((__bridge AXUIElementRef)app, kAXFrontmostAttribute, kCFBooleanTrue);
+}
 
 @end
 
-static NSString *axStringAttr(AXUIElementRef el, CFStringRef attr) {
-    CFTypeRef v = NULL;
-    if (AXUIElementCopyAttributeValue(el, attr, &v) != kAXErrorSuccess || !v) return nil;
-    NSString *out = (CFGetTypeID(v) == CFStringGetTypeID()) ? [(__bridge NSString *)v copy] : nil;
-    CFRelease(v);
-    return out;
+DDManagedWindow *DDAXFocusedWindow(void) {
+    id app = copyAttribute((__bridge AXUIElementRef)systemWideElement(), kAXFocusedApplicationAttribute, AXUIElementGetTypeID());
+    if (!app) return nil;
+    return [[DDManagedWindow alloc] initWithElement:
+        copyAttribute((__bridge AXUIElementRef)app, kAXFocusedWindowAttribute, AXUIElementGetTypeID())];
 }
 
-static BOOL axBoolAttr(AXUIElementRef el, CFStringRef attr) {
-    CFTypeRef v = NULL;
-    if (AXUIElementCopyAttributeValue(el, attr, &v) != kAXErrorSuccess || !v) return NO;
-    BOOL b = (CFGetTypeID(v) == CFBooleanGetTypeID()) && CFBooleanGetValue(v);
-    CFRelease(v);
-    return b;
+DDManagedWindow *DDAXWindowAtPoint(CGPoint point) {
+    AXUIElementRef found = NULL;
+    if (AXUIElementCopyElementAtPosition((__bridge AXUIElementRef)systemWideElement(),
+                                         (float)point.x, (float)point.y, &found) != kAXErrorSuccess || !found) return nil;
+    id element = CFBridgingRelease(found);
+    BOOL isWindow = [copyAttribute(found, kAXRoleAttribute, CFStringGetTypeID()) isEqual:(__bridge NSString *)kAXWindowRole];
+    return [[DDManagedWindow alloc] initWithElement:
+        isWindow ? element : copyAttribute(found, kAXWindowAttribute, AXUIElementGetTypeID())];
 }
 
-static BOOL axIsStandardWindow(AXUIElementRef win) {
-    if (![axStringAttr(win, kAXRoleAttribute) isEqualToString:(__bridge NSString *)kAXWindowRole])
-        return NO;
-    if (![axStringAttr(win, kAXSubroleAttribute) isEqualToString:(__bridge NSString *)kAXStandardWindowSubrole])
-        return NO;
-    return !axBoolAttr(win, kAXMinimizedAttribute);
+DDManagedWindow *DDAXMainWindowOfApp(pid_t pid) {
+    id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+    AXUIElementRef element = (__bridge AXUIElementRef)app;
+    id window = copyAttribute(element, kAXMainWindowAttribute, AXUIElementGetTypeID())
+        ?: [copyAttribute(element, kAXWindowsAttribute, CFArrayGetTypeID()) firstObject];
+    return [[DDManagedWindow alloc] initWithElement:window];
 }
 
 NSArray<DDManagedWindow *> *DDAXManageableWindowsOnScreen(CGRect visibleFrame) {
@@ -119,31 +135,22 @@ NSArray<DDManagedWindow *> *DDAXManageableWindowsOnScreen(CGRect visibleFrame) {
     for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
         if (app.activationPolicy != NSApplicationActivationPolicyRegular || app.terminated) continue;
         pid_t pid = app.processIdentifier;
-        AXUIElementRef appEl = AXUIElementCreateApplication(pid);
-        if (!appEl) continue;
-        CFTypeRef wins = NULL;
-        if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &wins) == kAXErrorSuccess && wins) {
-            for (id w in (__bridge NSArray *)wins) {
-                AXUIElementRef win = (__bridge AXUIElementRef)w;
-                CGRect f;
-                if (!axIsStandardWindow(win) || !DDAXCopyFrame(win, &f)) continue;
-                CGPoint c = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
-                if (!CGRectContainsPoint(visibleFrame, c)) continue;
-
-                DDManagedWindow *m = [[DDManagedWindow alloc] initWithWindow:win pid:pid frame:f];
-                m.zIndex = NSIntegerMax;
-                double bestDist = 1e18;
-                for (NSDictionary *e in order) {
-                    if ([e[@"pid"] intValue] != pid) continue;
-                    double dx = [e[@"cx"] doubleValue] - c.x, dy = [e[@"cy"] doubleValue] - c.y;
-                    double d = dx*dx + dy*dy;
-                    if (d < bestDist) { bestDist = d; m.zIndex = [e[@"idx"] integerValue]; }
-                }
-                [out addObject:m];
+        id appElement = CFBridgingRelease(AXUIElementCreateApplication(pid));
+        for (id element in copyAttribute((__bridge AXUIElementRef)appElement, kAXWindowsAttribute, CFArrayGetTypeID())) {
+            if (!isStandardWindow((__bridge AXUIElementRef)element)) continue;
+            DDManagedWindow *m = [[DDManagedWindow alloc] initWithElement:element];
+            CGPoint c = CGPointMake(CGRectGetMidX(m.frame), CGRectGetMidY(m.frame));
+            if (!m || !CGRectContainsPoint(visibleFrame, c)) continue;
+            m.zIndex = NSIntegerMax;
+            double bestDist = 1e18;
+            for (NSDictionary *e in order) {
+                if ([e[@"pid"] intValue] != pid) continue;
+                double dx = [e[@"cx"] doubleValue] - c.x, dy = [e[@"cy"] doubleValue] - c.y;
+                double d = dx*dx + dy*dy;
+                if (d < bestDist) { bestDist = d; m.zIndex = [e[@"idx"] integerValue]; }
             }
-            CFRelease(wins);
+            [out addObject:m];
         }
-        CFRelease(appEl);
     }
 
     [out sortUsingComparator:^NSComparisonResult(DDManagedWindow *a, DDManagedWindow *b) {

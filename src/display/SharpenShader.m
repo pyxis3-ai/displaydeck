@@ -1,4 +1,5 @@
 #import "SharpenShader.h"
+#import "DDUtil.h"
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
@@ -109,7 +110,7 @@ static NSString *const kShaderSource = @
     desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
     _pipeline = library ? [_device newRenderPipelineStateWithDescriptor:desc error:&error] : nil;
     if (!_pipeline) {
-        NSLog(@"DisplayDeck: sharpen shader failed to build: %@", error);
+        DDLog(@"sharpen shader failed to build: %@", error);
         return nil;
     }
 
@@ -129,83 +130,78 @@ static NSString *const kShaderSource = @
     _metalLayer.magnificationFilter = kCAFilterNearest;
     _metalLayer.minificationFilter = kCAFilterNearest;
 
-    _window = [[NSWindow alloc] initWithContentRect:screen.frame
-                                          styleMask:NSWindowStyleMaskBorderless
-                                            backing:NSBackingStoreBuffered defer:NO];
-    _window.opaque = NO;
-    _window.backgroundColor = NSColor.clearColor;
-    _window.hasShadow = NO;
-    _window.ignoresMouseEvents = YES;
-    _window.releasedWhenClosed = NO;
-    _window.alphaValue = 0.0;
-    _window.level = NSScreenSaverWindowLevel;
-    _window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
-                                 NSWindowCollectionBehaviorStationary |
-                                 NSWindowCollectionBehaviorIgnoresCycle |
-                                 NSWindowCollectionBehaviorFullScreenAuxiliary;
     NSView *view = [[NSView alloc] initWithFrame:(NSRect){ NSZeroPoint, screen.frame.size }];
     view.layer = _metalLayer;
     view.wantsLayer = YES;
-    _window.contentView = view;
+    _window = DDOverlayWindow(screen.frame, NSScreenSaverWindowLevel, view);
+    _window.alphaValue = 0.0;
     [_window orderFrontRegardless];
 
     _renderQueue = dispatch_queue_create("com.local.DisplayDeck.sharpen.render",
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     _queue = dispatch_queue_create("com.local.DisplayDeck.sharpen",
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
-    CGWindowID overlayID = (CGWindowID)_window.windowNumber;
-    // Every DisplayDeck overlay (this one, the brightness boost) must stay out
-    // of the capture, or the picture feeds back into itself.
-    NSMutableSet<NSNumber *> *overlayIDs = [NSMutableSet setWithObject:@(overlayID)];
-    for (NSWindow *w in NSApp.windows)
-        if (w.level >= NSScreenSaverWindowLevel) [overlayIDs addObject:@(w.windowNumber)];
 
     __weak __typeof(self) weakSelf = self;
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO
         completionHandler:^(SCShareableContent *content, NSError *contentError) {
-        __strong __typeof(weakSelf) self = weakSelf;
-        if (!self || self.stopped) return;
-
-        SCDisplay *display = nil;
-        for (SCDisplay *d in content.displays) if (d.displayID == displayID) display = d;
-        SCWindow *overlay = nil;
-        NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
-        for (SCWindow *w in content.windows) {
-            if (w.windowID == overlayID) overlay = w;
-            if ([overlayIDs containsObject:@(w.windowID)]) [excluded addObject:w];
-        }
-        if (!display || !overlay) {
-            NSLog(@"DisplayDeck: sharpen capture unavailable: %@", contentError);
-            [self fail];
-            return;
-        }
-
-        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display
-                                                          excludingWindows:excluded];
-        SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
-        config.width  = (size_t)captureSize.width;
-        config.height = (size_t)captureSize.height;
-        config.pixelFormat = kCVPixelFormatType_32BGRA;
-        config.colorSpaceName = kCGColorSpaceDisplayP3;
-        config.minimumFrameInterval = CMTimeMake(1, 60);
-        config.queueDepth = 3;
-        config.showsCursor = NO;
-
-        self.stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:self];
-        NSError *addError = nil;
-        if (![self.stream addStreamOutput:self type:SCStreamOutputTypeScreen
-                       sampleHandlerQueue:self.queue error:&addError]) {
-            NSLog(@"DisplayDeck: sharpen capture output failed: %@", addError);
-            [self fail];
-            return;
-        }
-        [self.stream startCaptureWithCompletionHandler:^(NSError *startError) {
-            if (!startError) return;
-            NSLog(@"DisplayDeck: sharpen capture failed to start: %@", startError);
-            [weakSelf fail];
-        }];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf captureDisplay:displayID from:content size:captureSize error:contentError];
+        });
     }];
     return self;
+}
+
+- (void)captureDisplay:(CGDirectDisplayID)displayID
+                  from:(SCShareableContent *)content
+                  size:(CGSize)size
+                 error:(NSError *)contentError {
+    if (self.stopped) return;
+
+    SCDisplay *display = nil;
+    for (SCDisplay *d in content.displays) if (d.displayID == displayID) display = d;
+
+    // Every DisplayDeck overlay (this one, the brightness boost) must stay out
+    // of the capture, or the picture feeds back into itself.
+    NSMutableSet<NSNumber *> *overlayIDs = [NSMutableSet set];
+    for (NSWindow *w in NSApp.windows)
+        if (w.level >= NSScreenSaverWindowLevel) [overlayIDs addObject:@(w.windowNumber)];
+    BOOL excludesItself = NO;
+    NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
+    for (SCWindow *w in content.windows) {
+        if (w.windowID == self.window.windowNumber) excludesItself = YES;
+        if ([overlayIDs containsObject:@(w.windowID)]) [excluded addObject:w];
+    }
+    if (!display || !excludesItself) {
+        DDLog(@"sharpen capture unavailable: %@", contentError);
+        [self fail];
+        return;
+    }
+
+    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:excluded];
+    SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
+    config.width  = (size_t)size.width;
+    config.height = (size_t)size.height;
+    config.pixelFormat = kCVPixelFormatType_32BGRA;
+    config.colorSpaceName = kCGColorSpaceDisplayP3;
+    config.minimumFrameInterval = CMTimeMake(1, 60);
+    config.queueDepth = 3;
+    config.showsCursor = NO;
+
+    self.stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:self];
+    NSError *addError = nil;
+    if (![self.stream addStreamOutput:self type:SCStreamOutputTypeScreen
+                   sampleHandlerQueue:self.queue error:&addError]) {
+        DDLog(@"sharpen capture output failed: %@", addError);
+        [self fail];
+        return;
+    }
+    __weak __typeof(self) weakSelf = self;
+    [self.stream startCaptureWithCompletionHandler:^(NSError *startError) {
+        if (!startError) return;
+        DDLog(@"sharpen capture failed to start: %@", startError);
+        [weakSelf fail];
+    }];
 }
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
@@ -272,7 +268,7 @@ static NSString *const kShaderSource = @
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
     (void)stream;
-    NSLog(@"DisplayDeck: sharpen capture stopped: %@", error);
+    DDLog(@"sharpen capture stopped: %@", error);
     [self fail];
 }
 

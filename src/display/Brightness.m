@@ -1,5 +1,6 @@
 #import "Brightness.h"
 #import "DDUtil.h"
+#import "DisplayStore.h"
 #import <IOKit/IOKitLib.h>
 #include <dlfcn.h>
 
@@ -26,7 +27,6 @@ typedef int (*DSSetALCFn)(CGDirectDisplayID, bool);
 
 typedef struct {
     DSSetFn         set;
-    DSSetFn         setSmooth;
     DSGetFn         get;
     DSCanChangeFn   canChange;
     DSHasALCFn      hasALC;
@@ -43,7 +43,6 @@ static DSBrightnessFns dsBrightness(void) {
             RTLD_LAZY);
         if (!h) return;
         f.set       = (DSSetFn)dlsym(h, "DisplayServicesSetBrightness");
-        f.setSmooth = (DSSetFn)dlsym(h, "DisplayServicesSetBrightnessSmooth");
         f.get       = (DSGetFn)dlsym(h, "DisplayServicesGetBrightness");
         f.canChange = (DSCanChangeFn)dlsym(h, "DisplayServicesCanChangeBrightness");
         f.hasALC    = (DSHasALCFn)dlsym(h, "DisplayServicesHasAmbientLightCompensation");
@@ -53,21 +52,19 @@ static DSBrightnessFns dsBrightness(void) {
     return f;
 }
 
-static NSErrorDomain const kBrightnessErrorDomain = @"com.local.DisplayDeck.Brightness";
-
 static const uint8_t kDDCChipAddress   = 0x37;
 static const uint8_t kDDCSourceAddress = 0x51;
 static const uint8_t kDDCVCPBrightness = 0x10;
 static const useconds_t kDDCSettleUs   = 10000;
 static const int kDDCAttempts          = 2;
 
-static NSString *const kExternalLevelsKey = @"DDExternalBrightness";
-
 @interface Brightness ()
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, id> *services;
 // External monitors cannot be asked for their brightness reliably, so the
 // last value sent to each one is remembered instead.
-@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *externalLevels;
+@property (nonatomic, strong) DisplayStore *externalLevels;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *pendingLevels;
+@property (nonatomic, strong) dispatch_queue_t ddcQueue;
 @end
 
 @implementation Brightness
@@ -83,7 +80,9 @@ static NSString *const kExternalLevelsKey = @"DDExternalBrightness";
     self = [super init];
     if (self) {
         _services = [NSMutableDictionary dictionary];
-        _externalLevels = DDLoadNumberMap(kExternalLevelsKey);
+        _externalLevels = [[DisplayStore alloc] initWithDefaultsKey:@"DDExternalBrightness"];
+        _pendingLevels = [NSMutableDictionary dictionary];
+        _ddcQueue = dispatch_queue_create("com.local.DisplayDeck.ddc", DISPATCH_QUEUE_SERIAL);
     }
     return self;
 }
@@ -140,81 +139,64 @@ static NSString *const kExternalLevelsKey = @"DDExternalBrightness";
     return found;
 }
 
-- (IOAVServiceRef)serviceFor:(CGDirectDisplayID)displayID {
+- (id)serviceFor:(CGDirectDisplayID)displayID {
     id cached = self.services[@(displayID)];
-    if (cached) return (__bridge IOAVServiceRef)cached;
-
-    IOAVServiceRef svc = [self resolveAVServiceFor:displayID];
-    if (!svc) return NULL;
-
-    self.services[@(displayID)] = (__bridge_transfer id)svc;
-    return svc;
+    if (!cached) {
+        cached = CFBridgingRelease([self resolveAVServiceFor:displayID]);
+        self.services[@(displayID)] = cached;
+    }
+    return cached;
 }
 
-- (BOOL)setBrightnessViaDDC:(uint8_t)percent
-                 forDisplay:(CGDirectDisplayID)displayID
-                      error:(NSError **)error {
-    IOAVServiceRef svc = [self serviceFor:displayID];
-    if (!svc) {
-        if (error) *error = DDError(kBrightnessErrorDomain, 1, @"This display does not support DDC.");
-        return NO;
-    }
+static IOReturn ddWriteBrightness(IOAVServiceRef service, uint8_t percent) {
+    uint8_t packet[6] = { 0x84, 0x03, kDDCVCPBrightness, 0, percent };
+    packet[5] = 0x6E ^ kDDCSourceAddress ^ packet[0] ^ packet[1] ^ packet[2] ^ packet[3] ^ packet[4];
 
-    uint16_t value = percent;
-    uint8_t pkt[6];
-    pkt[0] = 0x84;
-    pkt[1] = 0x03;
-    pkt[2] = kDDCVCPBrightness;
-    pkt[3] = (uint8_t)(value >> 8);
-    pkt[4] = (uint8_t)(value & 0xFF);
-    pkt[5] = 0x6E ^ kDDCSourceAddress ^ pkt[0] ^ pkt[1] ^ pkt[2] ^ pkt[3] ^ pkt[4];
-
-    IOReturn last = kIOReturnError;
-    for (int i = 0; i < kDDCAttempts; i++) {
+    IOReturn result = kIOReturnError;
+    for (int i = 0; i < kDDCAttempts && result != kIOReturnSuccess; i++) {
         usleep(kDDCSettleUs);
-        last = IOAVServiceWriteI2C(svc, kDDCChipAddress, kDDCSourceAddress, pkt, sizeof pkt);
-        if (last == kIOReturnSuccess) return YES;
+        result = IOAVServiceWriteI2C(service, kDDCChipAddress, kDDCSourceAddress, packet, sizeof packet);
     }
-
-    if (error) {
-        *error = DDError(kBrightnessErrorDomain, last,
-            @"DDC write failed (IOReturn 0x%X).", last);
-    }
-    return NO;
+    return result;
 }
 
-- (BOOL)setBrightnessViaDisplayServices:(uint8_t)percent
-                             forDisplay:(CGDirectDisplayID)displayID
-                                  error:(NSError **)error {
-    DSBrightnessFns f = dsBrightness();
-    DSSetFn setFn = f.set ?: f.setSmooth;
-    if (!setFn) {
-        if (error) *error = DDError(kBrightnessErrorDomain, -1,
-            @"DisplayServices is unavailable on this macOS version.");
-        return NO;
+// A monitor takes far longer to accept a level than a slider takes to move, so
+// only the newest level per display is ever waiting.
+- (void)sendBrightness:(uint8_t)percent toExternal:(CGDirectDisplayID)displayID {
+    id service = [self serviceFor:displayID];
+    if (!service) return;
+    NSNumber *key = @(displayID);
+    @synchronized (self.pendingLevels) {
+        BOOL waiting = self.pendingLevels[key] != nil;
+        self.pendingLevels[key] = @(percent);
+        if (waiting) return;
     }
-
-    int rc = setFn(displayID, percent / 100.0f);
-    if (rc != 0) {
-        if (error) *error = DDError(kBrightnessErrorDomain, rc,
-            @"DisplayServices rejected the brightness (rc=%d).", rc);
-        return NO;
-    }
-    return YES;
+    dispatch_async(self.ddcQueue, ^{
+        NSNumber *level;
+        @synchronized (self.pendingLevels) {
+            level = self.pendingLevels[key];
+            [self.pendingLevels removeObjectForKey:key];
+        }
+        IOReturn result = ddWriteBrightness((__bridge IOAVServiceRef)service, level.unsignedCharValue);
+        if (result != kIOReturnSuccess) {
+            DDLog(@"display 0x%X did not accept brightness %@ (IOReturn 0x%X)", displayID, level, result);
+            return;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.externalLevels setValue:level forDisplay:displayID]; });
+    });
 }
 
 - (BOOL)supportsBrightness:(CGDirectDisplayID)displayID {
     if (CGDisplayIsBuiltin(displayID)) {
         DSBrightnessFns f = dsBrightness();
-        if (!f.set && !f.setSmooth) return NO;
-        return f.canChange ? (f.canChange(displayID) != 0) : YES;
+        return f.set && f.canChange && f.canChange(displayID) != 0;
     }
-    return [self serviceFor:displayID] != NULL;
+    return [self serviceFor:displayID] != nil;
 }
 
 - (int)brightnessPercentForDisplay:(CGDirectDisplayID)displayID {
     if (!CGDisplayIsBuiltin(displayID)) {
-        NSNumber *last = self.externalLevels[@(displayID)];
+        NSNumber *last = [self.externalLevels valueForDisplay:displayID];
         return last ? last.intValue : -1;
     }
     DSBrightnessFns f = dsBrightness();
@@ -247,18 +229,15 @@ static NSString *const kExternalLevelsKey = @"DDExternalBrightness";
     if (f.setALC) f.setALC(displayID, enabled);
 }
 
-- (BOOL)setBrightnessPercent:(uint8_t)percent
-                  forDisplay:(CGDirectDisplayID)displayID
-                       error:(NSError **)error {
-    if (percent > 100) percent = 100;
-
-    if (CGDisplayIsBuiltin(displayID)) {
-        return [self setBrightnessViaDisplayServices:percent forDisplay:displayID error:error];
+- (void)setBrightnessPercent:(uint8_t)percent forDisplay:(CGDirectDisplayID)displayID {
+    percent = MIN(percent, 100);
+    if (!CGDisplayIsBuiltin(displayID)) {
+        [self sendBrightness:percent toExternal:displayID];
+        return;
     }
-    if (![self setBrightnessViaDDC:percent forDisplay:displayID error:error]) return NO;
-    self.externalLevels[@(displayID)] = @(percent);
-    DDSaveNumberMap(self.externalLevels, kExternalLevelsKey);
-    return YES;
+    DSSetFn set = dsBrightness().set;
+    int result = set ? set(displayID, percent / 100.0f) : -1;
+    if (result != 0) DDLog(@"the built-in display did not accept brightness %d (%d)", percent, result);
 }
 
 @end

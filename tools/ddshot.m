@@ -1,159 +1,114 @@
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 
-static pid_t ddPID(void) {
-    for (NSRunningApplication *a in [[NSWorkspace sharedWorkspace] runningApplications])
-        if ([a.localizedName isEqualToString:@"DisplayDeck"] ||
-            [a.bundleIdentifier isEqualToString:@"com.local.DisplayDeck"])
-            return a.processIdentifier;
-    return -1;
+// Opens DisplayDeck's menu and takes a picture of it or of one of its submenus.
+
+enum { kMenuWindowLayer = 101 };
+
+static id attribute(id element, CFStringRef name) {
+    CFTypeRef value = NULL;
+    AXUIElementCopyAttributeValue((__bridge AXUIElementRef)element, name, &value);
+    return CFBridgingRelease(value);
 }
 
-static NSArray *windowsForPID(pid_t pid, int layer) {
-    CFArrayRef list = CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
-    NSMutableArray *out = [NSMutableArray array];
-    for (NSDictionary *w in (__bridge NSArray *)list) {
-        if ([w[(id)kCGWindowOwnerPID] intValue] != pid) continue;
-        if (layer != INT_MIN && [w[(id)kCGWindowLayer] intValue] != layer) continue;
-        [out addObject:w];
-    }
-    CFRelease(list);
-    return out;
+static CGRect frameOf(id element) {
+    CGRect frame = CGRectZero;
+    id position = attribute(element, kAXPositionAttribute), size = attribute(element, kAXSizeAttribute);
+    if (position) AXValueGetValue((__bridge AXValueRef)position, kAXValueCGPointType, &frame.origin);
+    if (size)     AXValueGetValue((__bridge AXValueRef)size, kAXValueCGSizeType, &frame.size);
+    return frame;
 }
 
-static CGRect rectOf(NSDictionary *w) {
-    CGRect r = CGRectZero;
-    CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &r);
-    return r;
+static CGRect boundsOf(NSDictionary *window) {
+    CGRect bounds = CGRectZero;
+    CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &bounds);
+    return bounds;
 }
 
-static void rightClick(CGPoint p) {
-    CGEventRef d = CGEventCreateMouseEvent(NULL, kCGEventRightMouseDown, p, kCGMouseButtonRight);
-    CGEventRef u = CGEventCreateMouseEvent(NULL, kCGEventRightMouseUp,   p, kCGMouseButtonRight);
-    CGEventPost(kCGHIDEventTap, d); usleep(60000);
-    CGEventPost(kCGHIDEventTap, u);
-    CFRelease(d); CFRelease(u);
+static CGPoint centre(CGRect frame) {
+    return CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
 }
 
-static void moveMouse(CGPoint p) {
-    CGEventRef m = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, p, kCGMouseButtonLeft);
-    CGEventPost(kCGHIDEventTap, m);
-    CFRelease(m);
+// Left to right, so the main menu comes first and an open submenu last.
+static NSArray<NSDictionary *> *openMenus(pid_t pid) {
+    NSArray<NSDictionary *> *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    NSPredicate *isMenu = [NSPredicate predicateWithFormat:@"%K == %d AND %K == %d",
+        (id)kCGWindowOwnerPID, pid, (id)kCGWindowLayer, kMenuWindowLayer];
+    return [[windows filteredArrayUsingPredicate:isMenu]
+        sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            return [@(boundsOf(a).origin.x) compare:@(boundsOf(b).origin.x)];
+        }];
 }
 
-// Closes any open DisplayDeck menu. A synthetic Escape key would go to
-// whichever app has focus (it cancels a terminal session), so cancel the menu
-// through Accessibility and click the status item as a fallback.
-static void dismiss(void) {
-    pid_t pid = ddPID();
-    if (pid < 0 || windowsForPID(pid, 101).count == 0) return;
-    AXUIElementRef app = AXUIElementCreateApplication(pid);
-    NSDictionary *menu = windowsForPID(pid, 101).firstObject;
-    CGRect r = rectOf(menu);
-    AXUIElementRef el = NULL;
-    AXUIElementCopyElementAtPosition(app, CGRectGetMidX(r), r.origin.y + 12, &el);
-    while (el) {
-        if (AXUIElementPerformAction(el, kAXCancelAction) == kAXErrorSuccess) break;
-        AXUIElementRef parent = NULL;
-        AXUIElementCopyAttributeValue(el, kAXParentAttribute, (CFTypeRef *)&parent);
-        CFRelease(el); el = parent;
-    }
-    if (el) CFRelease(el);
-    CFRelease(app);
+static id menuElement(id app, NSDictionary *window) {
+    CGRect bounds = boundsOf(window);
+    AXUIElementRef hit = NULL;
+    AXUIElementCopyElementAtPosition((__bridge AXUIElementRef)app, (float)CGRectGetMidX(bounds),
+                                     (float)bounds.origin.y + 12, &hit);
+    id element = CFBridgingRelease(hit);
+    while (element && ![attribute(element, kAXRoleAttribute) isEqual:(__bridge id)kAXMenuRole])
+        element = attribute(element, kAXParentAttribute);
+    return element;
+}
+
+// Through Accessibility, because a synthetic Escape key would go to whichever
+// app has focus (it cancels a terminal session).
+static void closeMenu(id app, pid_t pid) {
+    NSDictionary *window = openMenus(pid).firstObject;
+    id menu = window ? menuElement(app, window) : nil;
+    if (!menu) return;
+    AXUIElementPerformAction((__bridge AXUIElementRef)menu, kAXCancelAction);
+    for (int i = 0; i < 40 && openMenus(pid).count; i++) usleep(50000);
     usleep(250000);
 }
 
-static void capture(NSDictionary *w, NSString *out) {
-    NSString *wid = [w[(id)kCGWindowNumber] stringValue];
-    NSTask *t = [[NSTask alloc] init];
-    t.launchPath = @"/usr/sbin/screencapture";
-    t.arguments = @[ [@"-l" stringByAppendingString:wid], @"-o", @"-x", out ];
-    [t launch]; [t waitUntilExit];
+static void postMouse(CGEventType type, CGPoint point, CGMouseButton button) {
+    CGEventRef event = CGEventCreateMouseEvent(NULL, type, point, button);
+    CGEventPost(kCGHIDEventTap, event);
+    CFRelease(event);
 }
 
 int main(int argc, const char **argv) { @autoreleasepool {
-    if (argc < 2) { fprintf(stderr, "usage: ddshot <out.png> [row substring]\n(no row: captures the main menu and prints each row as \"y<TAB>height<TAB>title\" in pixels)\n"); return 2; }
-    NSString *out = [NSString stringWithUTF8String:argv[1]];
-    NSString *hover = argc > 2 ? [NSString stringWithUTF8String:argv[2]] : nil;
+    if (argc < 2) {
+        fprintf(stderr, "usage: ddshot <out.png> [row substring]\n"
+                        "(no row: captures the main menu and prints each row as \"y<TAB>height<TAB>title\" in pixels)\n");
+        return 2;
+    }
+    NSString *wanted = argc > 2 ? @(argv[2]) : nil;
 
-    dismiss();
-    pid_t pid = ddPID();
-    if (pid < 0) { fprintf(stderr, "DisplayDeck not running\n"); return 1; }
+    pid_t pid = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.local.DisplayDeck"].firstObject.processIdentifier;
+    if (!pid) { fprintf(stderr, "DisplayDeck is not running\n"); return 1; }
+    id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+    closeMenu(app, pid);
 
-    AXUIElementRef app = AXUIElementCreateApplication(pid);
-    CFTypeRef extras = NULL;
-    AXUIElementCopyAttributeValue(app, CFSTR("AXExtrasMenuBar"), &extras);
-    CFArrayRef sItems = NULL;
-    if (extras) AXUIElementCopyAttributeValue((AXUIElementRef)extras, kAXChildrenAttribute,
-                                              (CFTypeRef *)&sItems);
-    if (!sItems || !CFArrayGetCount(sItems)) { fprintf(stderr, "no status item\n"); return 1; }
-    AXUIElementRef sItem = (AXUIElementRef)CFArrayGetValueAtIndex(sItems, 0);
-    CFTypeRef spv = NULL, ssv = NULL; CGPoint sp; CGSize ss;
-    AXUIElementCopyAttributeValue(sItem, kAXPositionAttribute, &spv);
-    AXUIElementCopyAttributeValue(sItem, kAXSizeAttribute, &ssv);
-    AXValueGetValue(spv, kAXValueCGPointType, &sp);
-    AXValueGetValue(ssv, kAXValueCGSizeType, &ss);
-    CFRelease(spv); CFRelease(ssv);
-    rightClick(CGPointMake(sp.x + ss.width/2, sp.y + ss.height/2));
+    id statusItem = [attribute(attribute(app, kAXExtrasMenuBarAttribute), kAXChildrenAttribute) firstObject];
+    if (!statusItem) { fprintf(stderr, "no status item\n"); return 1; }
+    postMouse(kCGEventRightMouseDown, centre(frameOf(statusItem)), kCGMouseButtonRight);
+    usleep(60000);
+    postMouse(kCGEventRightMouseUp, centre(frameOf(statusItem)), kCGMouseButtonRight);
     usleep(450000);
 
-    NSArray *menus = windowsForPID(pid, 101);
-    if (!menus.count) { fprintf(stderr, "menu didn't open\n"); return 1; }
-
-    NSDictionary *mainMenu = menus.firstObject;
-    for (NSDictionary *w in menus)
-        if (rectOf(w).origin.x < rectOf(mainMenu).origin.x) mainMenu = w;
-
-    CGRect mm = rectOf(mainMenu);
-    AXUIElementRef menuEl = NULL;
-    AXUIElementCopyElementAtPosition(app, CGRectGetMidX(mm), mm.origin.y + 12, &menuEl);
-
-    while (menuEl) {
-        CFTypeRef role = NULL;
-        AXUIElementCopyAttributeValue(menuEl, kAXRoleAttribute, &role);
-        BOOL isMenu = role && CFEqual(role, CFSTR("AXMenu"));
-        if (role) CFRelease(role);
-        if (isMenu) break;
-        AXUIElementRef parent = NULL;
-        AXUIElementCopyAttributeValue(menuEl, kAXParentAttribute, (CFTypeRef *)&parent);
-        CFRelease(menuEl); menuEl = parent;
-    }
-    if (menuEl) {
-        CGFloat scale = NSScreen.mainScreen.backingScaleFactor;
-        CFArrayRef kids = NULL;
-        AXUIElementCopyAttributeValue(menuEl, kAXChildrenAttribute, (CFTypeRef *)&kids);
-        for (CFIndex i = 0; kids && i < CFArrayGetCount(kids); i++) {
-            AXUIElementRef row = (AXUIElementRef)CFArrayGetValueAtIndex(kids, i);
-            CFTypeRef title = NULL;
-            AXUIElementCopyAttributeValue(row, kAXTitleAttribute, &title);
-            NSString *t = (__bridge NSString *)title;
-            CFTypeRef posv = NULL, sizev = NULL; CGPoint pos = CGPointZero; CGSize sz = CGSizeZero;
-            AXUIElementCopyAttributeValue(row, kAXPositionAttribute, &posv);
-            AXUIElementCopyAttributeValue(row, kAXSizeAttribute, &sizev);
-            if (posv)  { AXValueGetValue(posv, kAXValueCGPointType, &pos); CFRelease(posv); }
-            if (sizev) { AXValueGetValue(sizev, kAXValueCGSizeType, &sz);  CFRelease(sizev); }
-            BOOL match = hover && t && [t rangeOfString:hover options:NSCaseInsensitiveSearch].location != NSNotFound;
-            if (!hover) printf("%.0f\t%.0f\t%s\n", (pos.y - mm.origin.y) * scale, sz.height * scale, t.UTF8String ?: "");
-            if (title) CFRelease(title);
-            if (!match) continue;
-            moveMouse(CGPointMake(pos.x + sz.width/2, pos.y + sz.height/2));
+    NSDictionary *target = openMenus(pid).firstObject;
+    if (!target) { fprintf(stderr, "the menu did not open\n"); return 1; }
+    CGFloat top = boundsOf(target).origin.y, scale = NSScreen.mainScreen.backingScaleFactor;
+    for (id row in attribute(menuElement(app, target), kAXChildrenAttribute)) {
+        NSString *title = attribute(row, kAXTitleAttribute) ?: @"";
+        CGRect frame = frameOf(row);
+        if (!wanted) {
+            printf("%.0f\t%.0f\t%s\n", (frame.origin.y - top) * scale, frame.size.height * scale, title.UTF8String);
+        } else if ([title localizedCaseInsensitiveContainsString:wanted]) {
+            postMouse(kCGEventMouseMoved, centre(frame), kCGMouseButtonLeft);
             usleep(550000);
+            target = openMenus(pid).lastObject;
             break;
         }
-        if (kids) CFRelease(kids);
-        CFRelease(menuEl);
     }
-    CFRelease(app);
 
-    if (!hover) { capture(mainMenu, out); usleep(150000); dismiss(); return 0; }
-
-    NSArray *now = windowsForPID(pid, 101);
-    NSDictionary *sub = now.firstObject;
-    for (NSDictionary *w in now)
-        if (rectOf(w).origin.x > rectOf(sub).origin.x) sub = w;
-    capture(sub, out);
-    usleep(150000);
-    dismiss();
-    return 0;
+    NSTask *capture = [NSTask launchedTaskWithExecutableURL:[NSURL fileURLWithPath:@"/usr/sbin/screencapture"]
+        arguments:@[@"-o", @"-x", [NSString stringWithFormat:@"-l%@", target[(id)kCGWindowNumber]], @(argv[1])]
+        error:NULL terminationHandler:nil];
+    [capture waitUntilExit];
+    closeMenu(app, pid);
+    return capture && capture.terminationStatus == 0 ? 0 : 1;
 } }

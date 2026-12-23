@@ -6,7 +6,9 @@ staged="$(git diff --cached --name-only --diff-filter=ACM | grep -Ei '\.(m?[jt]s
 [ -z "$staged" ] && exit 0
 
 files=()
-while IFS= read -r f; do [ -f "$f" ] && files+=("$f"); done <<< "$staged"
+while IFS= read -r f; do
+  if git diff --quiet -- "$f"; then files+=("$f"); else echo "pre-commit: $f is only partly staged, not formatting it." >&2; fi
+done <<< "$staged"
 [ ${#files[@]} -eq 0 ] && exit 0
 
 if [ ! -x ./node_modules/.bin/prettier ]; then

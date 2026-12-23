@@ -2,11 +2,39 @@
 
 All notable changes to DisplayDeck are documented here. Format follows [Keep a Changelog](https://keepachangelog.com); versions follow [SemVer](https://semver.org).
 
-## [Unreleased]
+## [2.9.0] - 2026-12-23
 
 ### Security
 
 - **The relay key can no longer run commands on the relay host.** The `authorized_keys` line the app shows for its forwarding key now carries `command="/usr/sbin/nologin"`. `restrict` stops a terminal but not a command, so the key could run any command as the relay's `tunnel` user. Forwarding (`ssh -N -R`, `-L`, `-W`) is unaffected. Add the option to the line already installed on your relay.
+- **A relay address can no longer smuggle anything into a command.** The user, host and port are checked when you type them, and everything handed to a shell or to Terminal is quoted.
+- **The Dock helper checks every message it receives** and drops one that is malformed or never finishes, instead of stalling on it.
+
+### Fixed
+
+- **The built-in display comes back when you unplug the external one.** macOS adds a placeholder display when no real one is left, and DisplayDeck mistook it for an external display, so it left the built-in off. It now ignores the placeholder and, if macOS does not turn the panel on at the first attempt, retries and puts the displays to sleep and wakes them once. It has not been tried on an affected Mac yet, so please report how it goes in [#1](https://github.com/pyxis3-ai/displaydeck/issues/1).
+- **Per-display settings stay with their display.** Warmth, contrast, Sharpen, the last brightness sent to an external display and the boost limit learned for each one are saved by the display's own identity, so they no longer end up on another monitor after a restart or a reconnect. Settings you already have are carried over.
+- **Remote Access saves the relay's host key where it reads it.** The key went to a file called `~/Library/Application`, which you can delete.
+- **Remote Access ports stay the same when you rename the Mac**, so the line on your relay keeps working. Screen sharing with two Macs at once no longer uses the same local port.
+- **Remote Access says "Connected" only once the relay has accepted both ports.** Before, a relay that never answered showed as connected for a few seconds, over and over.
+- **Remote Access works again after a crash.** Connections left behind kept the relay's ports busy until they timed out.
+- **The list of Macs says why it is empty** when the relay refuses or `dd-list-peers` is missing there, and connection errors show the actual cause instead of the first warning.
+- **Transparency works for every user of the Mac.** The Dock helper's permission is now stored per user, and a helper that fails to load tells you.
+- **Log Out and Restart ask macOS directly** and tell you if it refuses.
+- **Forced HiDPI is remembered only after it worked**, and returns the way it was after sleep.
+- **Windows kept on top go back to normal when you quit.**
+- **Restore puts back each window you snapped**, not only the last one, also after arranging windows on two displays, and a click near a screen edge no longer snaps a window that did not move.
+- **The menu no longer rebuilds itself while you type the relay address.**
+- **A Keep Awake duration ends on time** even if the Mac slept in between.
+- **The only screen you can see is never turned off** when a monitor that is asleep or unplugged is still listed.
+- **DisplayDeck restores everything when it is quit by `kill` or an update**, not only from its menu.
+
+### Changed
+
+- **Brightness boost uses about a fifth of the processor time** it used before.
+- **Brightness changes on external displays run in the background**, so dragging the slider no longer holds up the menu.
+- **`make install` quits the running app and opens the new one.**
+- **Peer discovery is documented.** The relay script it needs is in `tools/dd-list-peers`, and the README explains how to set up a relay.
 
 ## [2.8.22] - 2026-10-10
 
@@ -425,6 +453,30 @@ All notable changes to DisplayDeck are documented here. Format follows [Keep a C
 
 - Initial release: disable/enable any display, Force HiDPI via a mirrored virtual display, brightness control, and keep-awake.
 
+[2.9.0]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.9.0
+[2.8.22]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.22
+[2.8.21]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.21
+[2.8.20]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.20
+[2.8.19]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.19
+[2.8.18]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.18
+[2.8.17]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.17
+[2.8.16]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.16
+[2.8.15]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.15
+[2.8.14]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.14
+[2.8.13]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.13
+[2.8.12]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.12
+[2.8.11]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.11
+[2.8.10]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.10
+[2.8.9]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.9
+[2.8.8]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.8
+[2.8.7]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.7
+[2.8.6]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.6
+[2.8.5]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.5
+[2.8.4]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.4
+[2.8.3]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.3
+[2.8.2]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.2
+[2.8.1]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.1
+[2.8.0]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.0
 [2.7.2]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.7.2
 [2.7.1]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.7.1
 [2.7.0]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.7.0

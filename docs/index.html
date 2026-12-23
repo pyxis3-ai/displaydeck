@@ -16,12 +16,12 @@
     <meta property="og:url" content="https://displaydeck.pyxis3.ai/" />
     <meta property="og:title" content="DisplayDeck - total control of your Mac's displays" />
     <meta property="og:description" content="Total control of your Mac's displays - from one coffee mug in your menu bar." />
-    <meta property="og:image" content="https://pyxis3-ai.github.io/displaydeck/assets/icon.png" />
-    <meta property="og:image:alt" content="DisplayDeck app icon - a coffee mug in the menu bar" />
+    <meta property="og:image" content="https://displaydeck.pyxis3.ai/assets/icon.png" />
+    <meta property="og:image:alt" content="DisplayDeck app icon - a monitor" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="DisplayDeck - total control of your Mac's displays" />
     <meta name="twitter:description" content="Disable screens, force HiDPI, boost brightness past 100%, warm colors, snap windows, transparency, keep-awake. Free & open source, Apple Silicon." />
-    <meta name="twitter:image" content="https://pyxis3-ai.github.io/displaydeck/assets/icon.png" />
+    <meta name="twitter:image" content="https://displaydeck.pyxis3.ai/assets/icon.png" />
     <link rel="icon" type="image/png" href="assets/icon.png" />
     <link rel="apple-touch-icon" href="assets/icon.png" />
     <link rel="manifest" href="site.webmanifest" />
@@ -35,7 +35,6 @@
         "processorRequirements": "Apple Silicon",
         "url": "https://displaydeck.pyxis3.ai/",
         "downloadUrl": "https://github.com/pyxis3-ai/displaydeck/releases/latest",
-        "softwareVersion": "2.8.22",
         "license": "https://opensource.org/licenses/MIT",
         "author": { "@type": "Organization", "name": "PYXIS3" },
         "description": "A tiny macOS menu-bar app: disable screens, force HiDPI, boost brightness past 100%, warm the colors (auto at night), snap and tile windows, make any window transparent or float, reach your Mac from anywhere, and keep it awake.",
@@ -91,6 +90,27 @@
       img {
         max-width: 100%;
         display: block;
+      }
+      .toast {
+        position: fixed;
+        left: 50%;
+        bottom: 24px;
+        transform: translateX(-50%) translateY(8px);
+        background: var(--warm);
+        color: var(--ink);
+        font: 600 13px/1 var(--body);
+        padding: 10px 16px;
+        border-radius: 10px;
+        opacity: 0;
+        transition:
+          opacity 0.18s,
+          transform 0.18s;
+        z-index: 9999;
+        pointer-events: none;
+      }
+      .toast.on {
+        opacity: 1;
+        transform: translateX(-50%);
       }
       .wrap {
         max-width: var(--maxw);
@@ -852,8 +872,8 @@
             <span class="tag">REMOTE</span>
             <h3>Remote access</h3>
             <p>
-              Reach this Mac - and your other Macs - from anywhere, nothing to install. An auto-reconnecting reverse-SSH tunnel through a relay you control forwards SSH, Screen Sharing, and file
-              transfer; peers are auto-discovered with live online status, so you can Screen Share, SSH, or send files from the menu. Stays awake while on so it's reachable.
+              Reach this Mac - and your other Macs - from anywhere, nothing to install on them. An auto-reconnecting reverse-SSH tunnel through a relay you control forwards SSH, Screen Sharing, and
+              file transfer; peers are auto-discovered with live online status, so you can Screen Share, SSH, or send files from the menu. Stays awake while on so it's reachable.
             </p>
           </div>
           <div class="feat">
@@ -865,8 +885,8 @@
             <span class="tag">TEXT</span>
             <h3>Text smoothing</h3>
             <p>
-              Toggle macOS's grayscale antialiasing on/off - one system-wide switch across every display, the built-in included. Most visible on non-Retina, external, or scaled monitors. macOS treats
-              it as binary, so it's a single switch.
+              Toggle macOS's grayscale antialiasing on/off, with three strengths before macOS 27 - one system-wide switch across every display, the built-in included. Most visible on non-Retina,
+              external, or scaled monitors.
             </p>
           </div>
         </div>
@@ -885,7 +905,7 @@
             <div class="show-shot">
               <img
                 src="assets/screenshots/brightness-warmth.png"
-                alt="Built-in display brightness and warmth sliders, each at 100%, with an auto-brightness toggle and a moon auto-night-warmth toggle"
+                alt="Built-in display brightness slider at 100% and warmth slider at 0%, with an auto-brightness toggle and a moon auto-night-warmth toggle"
               />
             </div>
             <div class="show-text">
@@ -958,14 +978,14 @@
           </div>
           <div class="show-row reveal">
             <div class="show-shot">
-              <img src="assets/screenshots/remote.png" alt="Remote Access submenu - relay field, connection status, this Mac's ports, and discovered Macs with live status" />
+              <img src="assets/screenshots/remote.png" alt="Remote Access submenu - relay field, connection status, this Mac's ports, relay key, and the list of Macs" />
             </div>
             <div class="show-text">
               <span class="tag">REMOTE</span>
               <h3>Your Macs, reachable from anywhere</h3>
               <p>
-                One reverse-SSH tunnel through a relay you control - Screen Share, SSH, or transfer files to any of your Macs, each shown with live online status. Nothing to install, no third-party
-                service. It even tells you why if a connection can't be made.
+                One reverse-SSH tunnel through a relay you control - Screen Share, SSH, or transfer files to any of your Macs, each shown with live online status. Nothing to install on them, no
+                third-party service. It even tells you why if a connection can't be made.
               </p>
             </div>
           </div>
@@ -990,7 +1010,7 @@
         <div class="head reveal">
           <div class="kicker">Under the hood</div>
           <h2>Built on the frameworks Apple doesn't document.</h2>
-          <p>No bundled binaries, no daemon, nothing phoned home - just direct calls into private CoreGraphics, SkyLight and DisplayServices APIs.</p>
+          <p>No third-party binaries, no daemon, nothing phoned home - just direct calls into private CoreGraphics, SkyLight and DisplayServices APIs.</p>
         </div>
         <div class="spec reveal">
           <div class="row">
@@ -1038,14 +1058,14 @@
             <h3>From source</h3>
             <pre><span class="cmt"># needs Xcode command-line tools</span>
 <span class="sigil">$</span> git clone https://github.com/pyxis3-ai/displaydeck
-<span class="sigil">$</span> cd DisplayDeck && make install</pre>
-            <p>Builds, ad-hoc signs, copies to <code>/Applications</code>, and launches. Starts at login by default.</p>
+<span class="sigil">$</span> cd displaydeck && make install</pre>
+            <p>Builds, signs, copies to <code>/Applications</code>, and launches. Starts at login by default.</p>
           </div>
         </div>
         <div class="reqs reveal">
           <span class="pill">macOS 14+</span>
           <span class="pill">Apple Silicon</span>
-          <span class="pill">Transparency &amp; blur need SIP off + -arm64e_preview_abi</span>
+          <span class="pill">Transparency, blur &amp; picture-in-picture need SIP off + -arm64e_preview_abi</span>
         </div>
         <div class="donate-row reveal">
           <a class="donate" href="https://donate.stripe.com/3cI6oI7Gh1PG0eV8MJ5kk00">☕ Donate once</a>
@@ -1067,24 +1087,55 @@
         <p class="fineprint">MIT</p>
       </div>
     </footer>
+    <div id="toast" class="toast" role="status"></div>
 
     <script>
-      // copy install command
-      const btn = document.getElementById("copybtn");
-      btn.addEventListener("click", async () => {
+      const brewCommand = document.getElementById("brewcmd");
+      const copyButton = document.getElementById("copybtn");
+      const toast = document.getElementById("toast");
+      let toastTimer;
+
+      function showToast(message) {
+        toast.textContent = message;
+        toast.classList.add("on");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toast.classList.remove("on"), 1500);
+      }
+
+      async function copyCommand(el) {
+        const command = el.innerText
+          .split("\n")
+          .map((line) => line.replace(/^\s*\$\s/, "").trim())
+          .filter((line) => line && !line.startsWith("#"))
+          .join("\n");
         try {
-          await navigator.clipboard.writeText("brew install --cask pyxis3-ai/tap/displaydeck");
-          btn.textContent = "Copied";
-          btn.classList.add("copied");
-          setTimeout(() => {
-            btn.textContent = "Copy";
-            btn.classList.remove("copied");
-          }, 1600);
-        } catch (e) {
-          btn.textContent = "⌘C";
+          await navigator.clipboard.writeText(command);
+          showToast("Copied to clipboard");
+          return true;
+        } catch {
+          showToast("Couldn't copy - select the command and press ⌘C");
+          return false;
         }
+      }
+
+      copyButton.addEventListener("click", async () => {
+        if (!(await copyCommand(brewCommand))) return;
+        copyButton.textContent = "Copied";
+        copyButton.classList.add("copied");
+        setTimeout(() => {
+          copyButton.textContent = "Copy";
+          copyButton.classList.remove("copied");
+        }, 1600);
       });
-      // scroll reveal
+
+      for (const el of [brewCommand, ...document.querySelectorAll("pre")]) {
+        el.style.cursor = "copy";
+        el.title = "Click to copy";
+        el.addEventListener("click", async () => {
+          if ((await copyCommand(el)) && window.ddTrack) window.ddTrack("copy_command");
+        });
+      }
+
       const io = new IntersectionObserver(
         (es) => {
           es.forEach((e) => {
@@ -1097,79 +1148,6 @@
         { threshold: 0.12 },
       );
       document.querySelectorAll(".reveal:not(.in)").forEach((el) => io.observe(el));
-    </script>
-
-    <script>
-      (function () {
-        function clean(t) {
-          return (t || "")
-            .split("\n")
-            .map(function (l) {
-              return l.replace(/^\s*\$\s/, "").replace(/\s+$/, "");
-            })
-            .filter(function (l) {
-              return l && l.charAt(0) !== "#";
-            })
-            .join("\n")
-            .trim();
-        }
-        var toast;
-        function showToast() {
-          if (!toast) {
-            toast = document.createElement("div");
-            toast.textContent = "Copied to clipboard";
-            toast.style.cssText =
-              "position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(8px);background:#f0a24a;color:#13151a;font:600 13px/1 -apple-system,system-ui,sans-serif;padding:10px 16px;border-radius:10px;opacity:0;transition:opacity .18s,transform .18s;z-index:9999;pointer-events:none";
-            document.body.appendChild(toast);
-          }
-          requestAnimationFrame(function () {
-            toast.style.opacity = "1";
-            toast.style.transform = "translateX(-50%) translateY(0)";
-          });
-          clearTimeout(toast._t);
-          toast._t = setTimeout(function () {
-            toast.style.opacity = "0";
-            toast.style.transform = "translateX(-50%) translateY(8px)";
-          }, 1500);
-        }
-        function copy(el) {
-          var text = clean(el.innerText || el.textContent);
-          if (!text) return;
-          var done = function () {
-            showToast();
-            if (window.ddTrack) window.ddTrack("copy_command");
-          };
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(done, fallback);
-          } else {
-            fallback();
-          }
-          function fallback() {
-            var ta = document.createElement("textarea");
-            ta.value = text;
-            ta.style.position = "fixed";
-            ta.style.opacity = "0";
-            document.body.appendChild(ta);
-            ta.select();
-            try {
-              document.execCommand("copy");
-              done();
-            } catch (e) {}
-            document.body.removeChild(ta);
-          }
-        }
-        var els = [].slice.call(document.querySelectorAll("pre"));
-        var bc = document.getElementById("brewcmd");
-        if (bc) els.push(bc);
-        els.forEach(function (el) {
-          el.style.cursor = "copy";
-          el.title = "Click to copy";
-          el.setAttribute("role", "button");
-          el.addEventListener("click", function () {
-            copy(el);
-          });
-        });
-      })();
     </script>
 
     <script>
