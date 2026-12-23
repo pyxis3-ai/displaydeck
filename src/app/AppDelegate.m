@@ -736,7 +736,8 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     NSMenu *menu = [self makeMenu];
     [self addModeHeader:@[@"Looks Like", @"Type", @"Rate"] toMenu:menu];
 
-    NSArray<DDDisplayMode *> *modes = [self listedModesForDisplay:displayID];
+    NSArray<DDDisplayMode *> *modes = [DisplayManager fastestModes:[self.displayManager modesForDisplay:displayID]
+                                                    withStandard:DDPreference(kShowResolutions)];
     CGSize native = [self.displayManager nativePanelPixelsForDisplay:displayID];
     DDDisplayMode *nativeMode = nil;
     for (DDDisplayMode *mode in modes) {
@@ -767,27 +768,6 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
                                action:installed ? @selector(removeExtraResolutions:) : @selector(installExtraResolutions:)
                                object:@(displayID)]];
     return menu;
-}
-
-// One mode per size: the current one, or else the fastest and sharpest.
-- (NSArray<DDDisplayMode *> *)listedModesForDisplay:(CGDirectDisplayID)displayID {
-    NSMutableArray<DDDisplayMode *> *listed = [NSMutableArray array];
-    NSMutableDictionary<NSString *, NSNumber *> *positions = [NSMutableDictionary dictionary];
-    for (DDDisplayMode *mode in [self.displayManager modesForDisplay:displayID]) {
-        if (!mode.isCurrent && ((!mode.isHiDPI && !DDPreference(kShowResolutions)) || mode.logicalWidth < 1024)) continue;
-        NSString *key = [NSString stringWithFormat:@"%zux%zu_%d", mode.logicalWidth, mode.logicalHeight, mode.isHiDPI];
-        NSNumber *position = positions[key];
-        if (!position) {
-            positions[key] = @(listed.count);
-            [listed addObject:mode];
-            continue;
-        }
-        DDDisplayMode *other = listed[position.unsignedIntegerValue];
-        BOOL better = mode.refreshRate > other.refreshRate ||
-                      (mode.refreshRate == other.refreshRate && mode.pixelWidth > other.pixelWidth);
-        if (mode.isCurrent || (better && !other.isCurrent)) listed[position.unsignedIntegerValue] = mode;
-    }
-    return listed;
 }
 
 - (void)switchMode:(NSMenuItem *)sender {

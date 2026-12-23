@@ -2,6 +2,12 @@
 
 All notable changes to DisplayDeck are documented here. Format follows [Keep a Changelog](https://keepachangelog.com); versions follow [SemVer](https://semver.org).
 
+## [2.9.1] - 2026-12-23
+
+### Changed
+
+- **Every resolution uses the highest refresh rate your display offers for it.** The size in use was listed at its current rate and could not be clicked, so a 120 Hz display running at 60 Hz could not be raised from the menu. Now that size shows the highest rate too; click it to switch. Forced HiDPI sizes also ask for the highest rate of the panel instead of the one it happened to run at.
+
 ## [2.9.0] - 2026-12-23
 
 ### Security
@@ -453,6 +459,7 @@ All notable changes to DisplayDeck are documented here. Format follows [Keep a C
 
 - Initial release: disable/enable any display, Force HiDPI via a mirrored virtual display, brightness control, and keep-awake.
 
+[2.9.1]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.9.1
 [2.9.0]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.9.0
 [2.8.22]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.22
 [2.8.21]: https://github.com/pyxis3-ai/displaydeck/releases/tag/v2.8.21

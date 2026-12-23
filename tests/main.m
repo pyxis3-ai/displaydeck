@@ -164,6 +164,29 @@ static void testHiDPISizes(void) {
     CHECK([DisplayManager hidpiLogicalSizesForPanel:CGSizeZero].count == 0);
 }
 
+static DDDisplayMode *mode(size_t width, double rate, BOOL hiDPI, BOOL current) {
+    DDDisplayMode *mode = [[DDDisplayMode alloc] init];
+    mode.logicalWidth = width;
+    mode.logicalHeight = width / 2;
+    mode.pixelWidth = hiDPI ? width * 2 : width;
+    mode.refreshRate = rate;
+    mode.isHiDPI = hiDPI;
+    mode.isCurrent = current;
+    return mode;
+}
+
+static void testFastestModes(void) {
+    NSArray<DDDisplayMode *> *all = @[mode(2560, 144, NO, NO), mode(1920, 59.94, YES, NO), mode(1920, 60, YES, YES),
+                                      mode(1920, 120, YES, NO), mode(1280, 60, YES, NO), mode(800, 240, YES, NO)];
+    NSArray<DDDisplayMode *> *listed = [DisplayManager fastestModes:all withStandard:YES];
+    NSArray<DDDisplayMode *> *expected = @[all[0], all[3], all[4]], *hiDPIOnly = @[all[3], all[4]];
+    CHECK([listed isEqualToArray:expected], @"%@", [listed valueForKey:@"refreshRate"]);
+    CHECK([[DisplayManager fastestModes:all withStandard:NO] isEqualToArray:hiDPIOnly]);
+
+    NSArray<DDDisplayMode *> *standard = @[mode(1920, 120, NO, NO), mode(1920, 60, NO, YES)];
+    CHECK([[DisplayManager fastestModes:standard withStandard:NO] isEqualToArray:@[ standard[0] ]], @"the size in use must stay listed");
+}
+
 static void testMergedChangeNotifications(void) {
     DisplayManager *manager = [[DisplayManager alloc] init];
     __block int calls = 0;
@@ -260,6 +283,7 @@ int main(void) {
         testDraggedFrames();
         testCommandTables();
         testHiDPISizes();
+        testFastestModes();
         testMergedChangeNotifications();
         testNightSchedule();
         testDisplayStore();

@@ -221,6 +221,21 @@ static void displayReconfigCallback(CGDirectDisplayID display __unused,
     return out;
 }
 
++ (NSArray<DDDisplayMode *> *)fastestModes:(NSArray<DDDisplayMode *> *)modes withStandard:(BOOL)standard {
+    NSMutableDictionary<NSString *, DDDisplayMode *> *fastest = [NSMutableDictionary dictionary];
+    NSMutableOrderedSet<NSString *> *sizes = [NSMutableOrderedSet orderedSet], *shown = [NSMutableOrderedSet orderedSet];
+    for (DDDisplayMode *mode in modes) {
+        NSString *size = [NSString stringWithFormat:@"%zux%zu_%d", mode.logicalWidth, mode.logicalHeight, mode.isHiDPI];
+        [sizes addObject:size];
+        if (mode.isCurrent || (mode.logicalWidth >= 1024 && (mode.isHiDPI || standard))) [shown addObject:size];
+        DDDisplayMode *other = fastest[size];
+        if (!other || mode.refreshRate > other.refreshRate ||
+            (mode.refreshRate == other.refreshRate && mode.pixelWidth > other.pixelWidth)) fastest[size] = mode;
+    }
+    [sizes intersectOrderedSet:shown];
+    return [fastest objectsForKeys:sizes.array notFoundMarker:[[DDDisplayMode alloc] init]];
+}
+
 - (BOOL)performDisplayConfig:(DisplayConfigBlock)block error:(NSError **)error {
     CGDisplayConfigRef config;
     NSString *phase = @"begin";
@@ -718,12 +733,10 @@ static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
                                 m.logicalWidth, m.logicalHeight]];
     }
 
-    double currentRate = 0;
-    CGDisplayModeRef curMode = CGDisplayCopyDisplayMode(displayID);
-    if (curMode) {
-        currentRate = CGDisplayModeGetRefreshRate(curMode);
-        CGDisplayModeRelease(curMode);
-    }
+    double fastestRate = 0;
+    for (DDDisplayMode *m in panelModes)
+        if (m.pixelWidth == (size_t)physical.width && m.pixelHeight == (size_t)physical.height)
+            fastestRate = MAX(fastestRate, m.refreshRate);
 
     for (NSValue *sizeVal in [DisplayManager hidpiLogicalSizesForPanel:physical]) {
         NSSize sz = sizeVal.sizeValue;
@@ -737,7 +750,7 @@ static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
         synth.pixelHeight   = lh;
         synth.logicalWidth  = lw;
         synth.logicalHeight = lh;
-        synth.refreshRate   = currentRate;
+        synth.refreshRate   = fastestRate;
         [options addObject:synth];
         [seenLogical addObject:logKey];
     }

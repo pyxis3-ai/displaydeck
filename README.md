@@ -75,7 +75,7 @@ The menu - a **Keep Awake** row with an inline toggle, per-display **Brightness*
 
 <p align="center"><img src="docs/assets/screenshots/arrange.png" width="430" alt="Arrange Windows submenu - Grid 2×2, Centered over Grid, Cycle Layout, Promote to Main, Center Next/Previous, Restore" /></p>
 
-Submenus - Keep-Awake durations, the single **Resolution** picker (★ = panel-native, with the **Force HiDPI** "More Space" sizes in the same list), and the app-wide **Settings** (everything else is a switch next to the thing it controls):
+Submenus - Keep-Awake durations, the single **Resolution** picker (every size at the display's highest refresh rate, ★ = panel-native, with the **Force HiDPI** "More Space" sizes in the same list), and the app-wide **Settings** (everything else is a switch next to the thing it controls):
 
 <p align="center">
   <img src="docs/assets/screenshots/keepawake.png" width="330" alt="Keep Awake durations" />

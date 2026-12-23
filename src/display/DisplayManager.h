@@ -38,6 +38,9 @@ typedef void (^DisplayChangeBlock)(void);
 + (instancetype)shared;
 
 + (NSArray<NSValue *> *)hidpiLogicalSizesForPanel:(CGSize)panelPixels;
+// One mode per size and type, at the highest refresh rate it offers. Small
+// sizes, and non-HiDPI ones unless wanted, are left out except for the current.
++ (NSArray<DDDisplayMode *> *)fastestModes:(NSArray<DDDisplayMode *> *)modes withStandard:(BOOL)standard;
 
 - (NSArray<DDDisplayInfo *> *)allDisplays;
 - (NSArray<DDDisplayMode *> *)modesForDisplay:(CGDirectDisplayID)displayID;
