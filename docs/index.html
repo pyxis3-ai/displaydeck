@@ -116,8 +116,6 @@
       .brew,
       .brew button,
       .meta,
-      .kicker,
-      .tag,
       .api,
       .spec-note,
       pre,
@@ -395,13 +393,6 @@
         max-width: 34em;
         margin-bottom: 46px;
       }
-      .kicker {
-        font-size: 12px;
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-        color: var(--faint);
-        margin-bottom: 14px;
-      }
       h2 {
         font-weight: 700;
         letter-spacing: -0.018em;
@@ -426,28 +417,16 @@
       .feats {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
-        gap: 1px;
-        background: var(--line);
       }
       .feat {
-        background: var(--panel);
+        box-shadow:
+          1px 0 var(--line),
+          0 1px var(--line);
         padding: 30px 26px 32px;
         transition: background 0.2s;
       }
       .feat:hover {
         background: var(--panel2);
-      }
-      .tag {
-        font-size: 11px;
-        letter-spacing: 0.16em;
-        color: var(--cool);
-        display: block;
-        margin-bottom: 18px;
-      }
-      .feat:nth-child(3n-1) .tag,
-      .feat:nth-child(4) .tag,
-      .show-row:nth-child(even) .tag {
-        color: var(--warm);
       }
       h3 {
         font-weight: 600;
@@ -476,9 +455,6 @@
         box-shadow:
           0 30px 70px -34px rgba(0, 0, 0, 0.7),
           0 0 0 1px rgba(255, 255, 255, 0.02);
-      }
-      .show-text .tag {
-        margin-bottom: 14px;
       }
       .show-text h3 {
         font-weight: 700;
@@ -756,13 +732,11 @@
       <section id="features">
         <div class="wrap">
           <div class="head reveal">
-            <div class="kicker">What it does</div>
             <h2>Total display &amp; window control, one menu.</h2>
             <p>Each one leans on a private macOS framework to do something the system settings won't let you.</p>
           </div>
           <div class="feats reveal">
             <div class="feat">
-              <span class="tag">DISPLAY</span>
               <h3>Disable any screen</h3>
               <p>
                 Turn off the built-in panel in clamshell or headless setups so it stays dark when the lid opens. Auto-disable on external connect - with a failsafe that re-enables it if a disconnect
@@ -770,17 +744,14 @@
               </p>
             </div>
             <div class="feat">
-              <span class="tag">SCALING</span>
               <h3>Force HiDPI</h3>
               <p>Add crisp, retina-scaled resolutions to displays that don't natively offer them, plus a "More Space" supersampling tier and optional persistent override plists.</p>
             </div>
             <div class="feat">
-              <span class="tag">LIGHT</span>
               <h3>Brightness + EDR boost</h3>
               <p>Built-in and external brightness, an inline auto-brightness toggle, and a boost above 100% through an EDR overlay - large on XDR/HDR panels, a visible lift on standard ones.</p>
             </div>
             <div class="feat">
-              <span class="tag">COLOR</span>
               <h3>Warmth + auto-night</h3>
               <p>
                 A per-display color-temperature slider, f.lux style: neutral 6500&nbsp;K down to a warm ~3400&nbsp;K via gamma ramps. An automatic night schedule (the 🌙 toggle) eases warmth on at
@@ -788,12 +759,10 @@
               </p>
             </div>
             <div class="feat">
-              <span class="tag">TILING</span>
               <h3>Window snapping</h3>
               <p>Tile the focused window to halves, quarters, thirds, maximize or center - with global ⌃⌥ shortcuts, drag-to-edge snapping, and a menu of layout glyphs. No SIP changes needed.</p>
             </div>
             <div class="feat">
-              <span class="tag">LAYOUT</span>
               <h3>Arrange every window</h3>
               <p>
                 Tile all your windows at once - a 2×2 grid, or one window centered
@@ -801,12 +770,10 @@
               </p>
             </div>
             <div class="feat">
-              <span class="tag">WINDOWS</span>
               <h3>Transparency, float &amp; PiP</h3>
               <p>Set any app's opacity, add frosted-glass blur, keep a window on top, or shrink one into a still-usable floating corner.</p>
             </div>
             <div class="feat">
-              <span class="tag">REMOTE</span>
               <h3>Remote access</h3>
               <p>
                 Reach this Mac - and your other Macs - from anywhere, nothing to install on them. An auto-reconnecting reverse-SSH tunnel through a relay you control forwards SSH, Screen Sharing, and
@@ -814,12 +781,10 @@
               </p>
             </div>
             <div class="feat">
-              <span class="tag">POWER</span>
               <h3>Keep awake</h3>
               <p>An IOKit caffeine assertion so your Mac and its display won't sleep - indefinitely (a toggle), or for a duration you pick. Left-click the mug to toggle.</p>
             </div>
             <div class="feat">
-              <span class="tag">TEXT</span>
               <h3>Text smoothing</h3>
               <p>
                 Toggle macOS's grayscale antialiasing on/off, with three strengths before macOS 27 - one system-wide switch across every display, the built-in included. Most visible on non-Retina,
@@ -833,7 +798,6 @@
       <section id="screens" style="padding-top: 0">
         <div class="wrap">
           <div class="head reveal">
-            <div class="kicker">A closer look</div>
             <h2>Every control, shown where you use it.</h2>
             <p>Real captures from the menu bar - each one is the actual control, not a mockup.</p>
           </div>
@@ -844,7 +808,6 @@
                 alt="Built-in display brightness slider at 100% and warmth slider at 0%, with an auto-brightness toggle and a moon auto-night-warmth toggle"
               />
               <div class="show-text">
-                <span class="tag">LIGHT &amp; COLOR</span>
                 <h3>Brightness past 100%, color that warms at night</h3>
                 <p>
                   Push the panel beyond full brightness with a real EDR boost, and ease the color temperature warm on a schedule after dark. Per display, with an auto-brightness toggle and a one-tap
@@ -855,7 +818,6 @@
             <div class="show-row reveal">
               <img src="assets/screenshots/resolution.png" alt="Curated resolution picker with looks-like sizes, HiDPI/Standard type, refresh rate, and a star marking the panel-native mode" />
               <div class="show-text">
-                <span class="tag">SCALING</span>
                 <h3>Resolutions macOS won't show you</h3>
                 <p>
                   A curated picker - ★ marks the panel-native, crispest mode - plus Force HiDPI's scaled "More Space" tiers. The retina sizes your display can actually do, that the system settings
@@ -866,7 +828,6 @@
             <div class="show-row reveal">
               <img src="assets/screenshots/windowsnap.png" alt="Window snap submenu with a layout glyph and ⌃⌥ shortcut beside every tiling option" />
               <div class="show-text">
-                <span class="tag">TILING</span>
                 <h3>Snap windows where you mean to</h3>
                 <p>
                   Halves, quarters, thirds, maximize or center - by dragging to a screen edge, a global ⌃⌥ shortcut, or the menu. Every option shows a little screen glyph so you pick the right one at
@@ -880,7 +841,6 @@
                 alt="Arrange Windows submenu - Grid 2×2, Centered over Grid, Cycle Layout, Promote to Main, Center Next/Previous, and Restore, each with a ⌃⌥⇧ shortcut"
               />
               <div class="show-text">
-                <span class="tag">LAYOUT</span>
                 <h3>Arrange every window, not just one</h3>
                 <p>
                   Tile them all into a 2×2 grid, or float one centered
@@ -895,7 +855,6 @@
                 alt="Per-app transparency rows - an opacity slider, a picture-in-picture button and a keep-on-top pin for each app, plus an all-apps slider and reset"
               />
               <div class="show-text">
-                <span class="tag">WINDOWS</span>
                 <h3>See-through windows, float &amp; picture-in-picture</h3>
                 <p>
                   Dial any app's opacity, add a frosted-glass blur, keep a window on top, or shrink one into a still-usable floating corner - for
@@ -906,7 +865,6 @@
             <div class="show-row reveal">
               <img src="assets/screenshots/remote.png" alt="Remote Access submenu - relay field, connection status, this Mac's ports, relay key, and the list of Macs" />
               <div class="show-text">
-                <span class="tag">REMOTE</span>
                 <h3>Your Macs, reachable from anywhere</h3>
                 <p>
                   One reverse-SSH tunnel through a relay you control - Screen Share, SSH, or transfer files to any of your Macs, each shown with live online status. Nothing to install on them, no
@@ -917,7 +875,6 @@
             <div class="show-row reveal">
               <img src="assets/screenshots/keepawake.png" alt="Keep Awake submenu with a toggle and timed durations from 15 minutes to 5 hours" />
               <div class="show-text">
-                <span class="tag">POWER</span>
                 <h3>Stay awake, on your schedule</h3>
                 <p>Keep the Mac and its display from sleeping - on indefinitely, or for anywhere from 15 minutes to 5 hours. Or just left-click the mug to flip it on and off.</p>
               </div>
@@ -931,7 +888,6 @@
       <section id="how">
         <div class="wrap">
           <div class="head reveal">
-            <div class="kicker">Under the hood</div>
             <h2>Built on the frameworks Apple doesn't document.</h2>
             <p>No third-party binaries, no daemon, nothing phoned home - just direct calls into private CoreGraphics, SkyLight and DisplayServices APIs.</p>
           </div>
@@ -969,7 +925,6 @@
       <section id="install">
         <div class="wrap">
           <div class="head reveal">
-            <div class="kicker">Get it</div>
             <h2>Two ways in.</h2>
           </div>
           <div class="install-grid reveal">
