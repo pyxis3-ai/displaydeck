@@ -153,26 +153,24 @@
       .btn {
         display: inline-flex;
       }
-      .toast {
-        position: fixed;
-        left: 50%;
-        bottom: 24px;
-        transform: translateX(-50%) translateY(8px);
+      .vh {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+      pre[data-copied]::after {
+        content: attr(data-copied);
+        position: absolute;
+        top: 8px;
+        right: 8px;
         background: var(--warm);
         color: var(--text);
-        font: 600 13px/1 var(--body);
-        padding: 10px 16px;
-        border-radius: 10px;
-        opacity: 0;
-        transition:
-          opacity 0.18s,
-          transform 0.18s;
-        z-index: 9999;
-        pointer-events: none;
-      }
-      .toast.on {
-        opacity: 1;
-        transform: translateX(-50%);
+        font: 600 12px/1 var(--body);
+        padding: 6px 10px;
+        border-radius: 8px;
       }
       .wrap {
         max-width: 1120px;
@@ -314,8 +312,14 @@
         color: var(--text);
         background: var(--line);
       }
-      .brew button.copied {
+      .brew button[data-copied] {
         color: var(--warm-ink);
+      }
+      .brew button[data-copied] span {
+        display: none;
+      }
+      .brew button[data-copied]::after {
+        content: attr(data-copied);
       }
       .btn {
         gap: 9px;
@@ -505,6 +509,7 @@
         margin-bottom: 14px;
       }
       pre {
+        position: relative;
         background: var(--bg);
         border: 1px solid var(--line);
         border-radius: 10px;
@@ -699,7 +704,7 @@
               </a>
               <div class="brew">
                 <code id="brewcmd" tabindex="0"><span class="sigil">$</span> brew install --cask pyxis3-ai/tap/displaydeck</code>
-                <button id="copybtn" aria-label="Copy install command">Copy</button>
+                <button id="copybtn" aria-label="Copy install command"><span>Copy</span></button>
               </div>
               <a class="btn" href="https://github.com/pyxis3-ai/displaydeck">
                 <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -963,22 +968,25 @@
         <p class="fineprint">MIT</p>
       </div>
     </footer>
-    <div id="toast" class="toast" role="status"></div>
+    <p id="copystatus" class="vh" role="status"></p>
 
     <script>
       const brewCommand = document.getElementById("brewcmd");
       const copyButton = document.getElementById("copybtn");
-      const toast = document.getElementById("toast");
-      let toastTimer;
+      const copyStatus = document.getElementById("copystatus");
+      const timers = new WeakMap();
 
-      function showToast(message) {
-        toast.textContent = message;
-        toast.classList.add("on");
-        clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => toast.classList.remove("on"), 1500);
+      function flash(el, message) {
+        copyStatus.textContent = message;
+        el.dataset.copied = message;
+        clearTimeout(timers.get(el));
+        timers.set(
+          el,
+          setTimeout(() => delete el.dataset.copied, 1600),
+        );
       }
 
-      async function copyCommand(el) {
+      async function copyCommand(el, label = el) {
         const command = el.innerText
           .split("\n")
           .map((line) => line.replace(/^\s*\$\s/, "").trim())
@@ -986,28 +994,23 @@
           .join("\n");
         try {
           await navigator.clipboard.writeText(command);
-          showToast("Copied to clipboard");
+          flash(label, "Copied");
           return true;
         } catch {
-          showToast("Couldn't copy - select the command and press ⌘C");
+          getSelection().selectAllChildren(el);
+          flash(label, "Press ⌘C");
         }
       }
 
       copyButton.addEventListener("click", async () => {
         window.ddTrack?.("copy_install");
-        if (!(await copyCommand(brewCommand))) return;
-        copyButton.textContent = "Copied";
-        copyButton.classList.add("copied");
-        setTimeout(() => {
-          copyButton.textContent = "Copy";
-          copyButton.classList.remove("copied");
-        }, 1600);
+        await copyCommand(brewCommand, copyButton);
       });
 
       for (const el of [brewCommand, ...document.querySelectorAll("pre")]) {
         el.style.cursor = "copy";
         el.title = "Click to copy";
-        el.addEventListener("click", async () => (await copyCommand(el)) && window.ddTrack?.("copy_command"));
+        el.addEventListener("click", async () => (await copyCommand(el, el === brewCommand ? copyButton : el)) && window.ddTrack?.("copy_command"));
       }
 
       const io = new IntersectionObserver(
