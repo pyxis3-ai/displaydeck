@@ -665,13 +665,13 @@
       }
       @media (max-width: 620px) {
         .row {
-          grid-template-columns: 1fr;
+          grid-template-columns: minmax(0, 1fr);
           gap: 6px;
         }
       }
       @media (max-width: 560px) {
         .feats {
-          grid-template-columns: 1fr;
+          grid-template-columns: minmax(0, 1fr);
         }
       }
       @media (prefers-reduced-motion: reduce) {
