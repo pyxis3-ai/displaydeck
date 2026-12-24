@@ -39,16 +39,10 @@ static const NSTimeInterval kSyncInterval = 2.0;
 
 @implementation WindowTransparency
 
-+ (instancetype)shared {
-    static WindowTransparency *instance;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ instance = [[WindowTransparency alloc] init]; });
-    return instance;
-}
+DD_SHARED_INSTANCE
 
 - (instancetype)init {
-    self = [super init];
-    if (self) {
+    if ((self = [super init])) {
         _pinnedWindowIDs = [NSMutableSet set];
         _appliedAlpha = @{};
     }
@@ -190,11 +184,6 @@ static BOOL restartDockAndInject(void) {
 #pragma mark - Windows
 
 - (NSArray<DDAppWindows *> *)appsWithWindows {
-    CGWindowListOption opts = kCGWindowListOptionAll |
-                             kCGWindowListExcludeDesktopElements;
-    CFArrayRef list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID);
-    if (!list) return @[];
-
     NSDictionary<NSString *, NSNumber *> *store = [self store];
     NSMutableDictionary<NSNumber *, NSRunningApplication *> *running = [NSMutableDictionary dictionary];
     for (NSRunningApplication *a in NSWorkspace.sharedWorkspace.runningApplications)
@@ -204,30 +193,20 @@ static BOOL restartDockAndInject(void) {
     NSMutableDictionary<NSNumber *, DDAppWindows *> *byPID = [NSMutableDictionary dictionary];
     NSMutableArray<DDAppWindows *> *order = [NSMutableArray array];
 
-    CFIndex count = CFArrayGetCount(list);
-    for (CFIndex i = 0; i < count; i++) {
-        NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
-
-        uint32_t wid = [(NSNumber *)info[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
+    for (NSDictionary *info in DDWindowList(kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements)) {
+        uint32_t wid = [info[(id)kCGWindowNumber] unsignedIntValue];
         BOOL isPinned = [self.pinnedWindowIDs containsObject:@(wid)];
+        if ([info[(id)kCGWindowLayer] intValue] != 0 && !isPinned) continue;
 
-        NSNumber *layer = info[(__bridge NSString *)kCGWindowLayer];
-        if (layer.intValue != 0 && !isPinned) continue;
-
-        NSNumber *pidNum = info[(__bridge NSString *)kCGWindowOwnerPID];
+        NSNumber *pidNum = info[(id)kCGWindowOwnerPID];
         if (!pidNum || pidNum.intValue == selfPID) continue;
 
-        CGRect bounds = CGRectZero;
-        CGRectMakeWithDictionaryRepresentation(
-            (__bridge CFDictionaryRef)info[(__bridge NSString *)kCGWindowBounds], &bounds);
-        if (bounds.size.width < 80 || bounds.size.height < 80) continue;
-
-        float alpha = [(NSNumber *)info[(__bridge NSString *)kCGWindowAlpha] floatValue];
-        if (alpha <= 0.0f) continue;
+        CGSize size = DDWindowBounds(info).size;
+        float alpha = [info[(id)kCGWindowAlpha] floatValue];
+        if (size.width < 80 || size.height < 80 || alpha <= 0.0f) continue;
 
         NSRunningApplication *owner = running[pidNum];
-        BOOL onScreen = [info[(__bridge NSString *)kCGWindowIsOnscreen] boolValue];
-        if (!onScreen && owner.activationPolicy != NSApplicationActivationPolicyRegular) continue;
+        if (![info[(id)kCGWindowIsOnscreen] boolValue] && owner.activationPolicy != NSApplicationActivationPolicyRegular) continue;
 
         DDWindow *w = [[DDWindow alloc] init];
         w.windowID = wid;
@@ -237,7 +216,7 @@ static BOOL restartDockAndInject(void) {
         if (!app) {
             app = [[DDAppWindows alloc] init];
             app.pid     = pidNum.intValue;
-            app.name    = info[(__bridge NSString *)kCGWindowOwnerName] ?: @"Unknown";
+            app.name    = info[(id)kCGWindowOwnerName] ?: @"Unknown";
             app.key     = owner.bundleIdentifier ?: app.name;
             app.alpha   = (store[app.key] ?: store[kAllAppsKey] ?: @1).floatValue;
             app.windows = @[];
@@ -247,7 +226,6 @@ static BOOL restartDockAndInject(void) {
         if (isPinned) app.pinned = YES;
         app.windows = [app.windows arrayByAddingObject:w];
     }
-    CFRelease(list);
 
     [order sortUsingComparator:^NSComparisonResult(DDAppWindows *a, DDAppWindows *b) {
         return [a.name localizedCaseInsensitiveCompare:b.name];
@@ -330,8 +308,7 @@ static BOOL applyLevel(CGWindowLevelKey level, uint32_t windowID) {
 }
 
 // The Dock drops the payload when it restarts, so it may need loading again.
-- (void)workspaceChanged:(NSNotification *)note {
-    (void)note;
+- (void)workspaceChanged {
     if ([self store].count == 0 || self.loadingBackend) return;
     if (backendResponds()) [self syncWindows];
     else if (!WindowTransparency.unsupportedReason && helperIsInstalled())
@@ -343,9 +320,8 @@ static BOOL applyLevel(CGWindowLevelKey level, uint32_t windowID) {
     NSNotificationCenter *nc = NSWorkspace.sharedWorkspace.notificationCenter;
     for (NSNotificationName name in @[NSWorkspaceDidLaunchApplicationNotification,
                                       NSWorkspaceDidActivateApplicationNotification,
-                                      NSWorkspaceActiveSpaceDidChangeNotification]) {
-        [nc addObserver:self selector:@selector(workspaceChanged:) name:name object:nil];
-    }
+                                      NSWorkspaceActiveSpaceDidChangeNotification])
+        [nc addObserver:self selector:@selector(workspaceChanged) name:name object:nil];
     [self syncWindows];
 }
 
@@ -371,8 +347,7 @@ static BOOL applyLevel(CGWindowLevelKey level, uint32_t windowID) {
 
 - (void)preferencesChanged {
     [self syncWindows];
-    [self.appliedAlpha enumerateKeysAndObjectsUsingBlock:^(NSNumber *wid, NSNumber *alpha, BOOL *stop) {
-        (void)stop;
+    [self.appliedAlpha enumerateKeysAndObjectsUsingBlock:^(NSNumber *wid, NSNumber *alpha, __unused BOOL *stop) {
         applyBlur(alpha.floatValue, wid.unsignedIntValue);
     }];
 }
@@ -395,8 +370,7 @@ static BOOL applyLevel(CGWindowLevelKey level, uint32_t windowID) {
 - (void)restoreWindowsForQuit {
     [self.syncTimer invalidate];
     self.syncTimer = nil;
-    [self.appliedAlpha enumerateKeysAndObjectsUsingBlock:^(NSNumber *wid, NSNumber *alpha, BOOL *stop) {
-        (void)stop;
+    [self.appliedAlpha enumerateKeysAndObjectsUsingBlock:^(NSNumber *wid, NSNumber *alpha, __unused BOOL *stop) {
         if (alpha.floatValue < kOpaque) applyAlpha(1.0f, wid.unsignedIntValue);
     }];
     for (NSNumber *wid in self.pinnedWindowIDs) applyLevel(kCGNormalWindowLevelKey, wid.unsignedIntValue);

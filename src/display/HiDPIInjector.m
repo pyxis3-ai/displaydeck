@@ -41,10 +41,8 @@ static NSData *scaledResolutionEntry(CGSize logical) {
 }
 
 + (BOOL)installForDisplay:(CGDirectDisplayID)displayID error:(NSError **)error {
-    if (CGDisplayVendorNumber(displayID) == 0 || CGDisplayModelNumber(displayID) == 0) {
-        if (error) *error = DDError(@"The display reports no vendor or product ID, so no override can target it.");
-        return NO;
-    }
+    if (CGDisplayVendorNumber(displayID) == 0 || CGDisplayModelNumber(displayID) == 0)
+        return DDFail(error, @"The display reports no vendor or product ID, so no override can target it.");
     NSData *plist = [NSPropertyListSerialization dataWithPropertyList:[self overrideForDisplay:displayID]
                                                                format:NSPropertyListXMLFormat_v1_0 options:0 error:error];
     if (!plist) return NO;

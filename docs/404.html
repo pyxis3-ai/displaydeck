@@ -20,7 +20,6 @@
         margin: 0;
         display: grid;
         place-items: center;
-        min-height: 100%;
         font:
           16px/1.5 -apple-system,
           BlinkMacSystemFont,
@@ -32,9 +31,6 @@
         color: #eceef2;
         text-align: center;
         padding: 2rem;
-      }
-      .wrap {
-        max-width: 30rem;
       }
       img {
         width: 72px;
@@ -51,7 +47,7 @@
         color: #888f9e;
         margin: 0.5rem 0 1.75rem;
       }
-      a.btn {
+      a {
         display: inline-block;
         padding: 0.7rem 1.4rem;
         border-radius: 10px;
@@ -60,7 +56,7 @@
         font-weight: 700;
         text-decoration: none;
       }
-      a.btn:hover {
+      a:hover {
         filter: brightness(1.05);
       }
     </style>
@@ -69,32 +65,15 @@
     </script>
   </head>
   <body>
-    <div class="wrap">
+    <div style="max-width: 30rem">
       <img src="https://displaydeck.pyxis3.ai/assets/icon.png" alt="DisplayDeck" />
       <h1>404</h1>
       <p>That page wandered off. Let's get you back to DisplayDeck.</p>
-      <a class="btn" href="https://displaydeck.pyxis3.ai/">Back home</a>
+      <a href="https://displaydeck.pyxis3.ai/">Back home</a>
     </div>
     <script>
-      (function () {
-        var H = location.hostname;
-        if (!/\.pyxis3\.ai$/.test(H)) return;
-        try {
-          navigator.sendBeacon(
-            "/api/event",
-            new Blob(
-              [
-                JSON.stringify({
-                  host: H,
-                  name: "not_found",
-                  meta: { path: location.pathname },
-                }),
-              ],
-              { type: "application/json" },
-            ),
-          );
-        } catch (e) {}
-      })();
+      const { hostname: host, pathname: path } = location;
+      if (/\.pyxis3\.ai$/.test(host)) navigator.sendBeacon("/api/event", new Blob([JSON.stringify({ host, name: "not_found", meta: { path } })], { type: "application/json" }));
     </script>
   </body>
 </html>

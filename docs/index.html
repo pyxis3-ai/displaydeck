@@ -63,7 +63,6 @@
         --display: "Bricolage Grotesque", system-ui, sans-serif;
         --body: "Inter", system-ui, sans-serif;
         --mono: "JetBrains Mono", ui-monospace, monospace;
-        --maxw: 1120px;
       }
       * {
         box-sizing: border-box;
@@ -91,6 +90,57 @@
         max-width: 100%;
         display: block;
       }
+      h1,
+      h2,
+      h3,
+      .what,
+      .brand {
+        font-family: var(--display);
+      }
+      nav,
+      .status,
+      .eyebrow,
+      .brew,
+      .brew button,
+      .meta,
+      .kicker,
+      .tag,
+      .api,
+      .spec-note,
+      pre,
+      .pill,
+      .fineprint {
+        font-family: var(--mono);
+      }
+      .lede,
+      .head p,
+      .feat p,
+      .show-text p,
+      .card p,
+      .api,
+      .pill,
+      .donate-row span {
+        color: var(--muted);
+      }
+      nav,
+      .status,
+      .eyebrow,
+      .mug,
+      .cta,
+      .btn,
+      .meta,
+      .brew,
+      .foot,
+      .brand,
+      .donate-row,
+      .reqs {
+        display: flex;
+        align-items: center;
+      }
+      .eyebrow,
+      .btn {
+        display: inline-flex;
+      }
       .toast {
         position: fixed;
         left: 50%;
@@ -113,21 +163,24 @@
         transform: translateX(-50%);
       }
       .wrap {
-        max-width: var(--maxw);
+        max-width: 1120px;
         margin: 0 auto;
         padding: 0 24px;
       }
-
-      /* warmth thread - the signature: a color-temperature slider as a divider */
       .thread {
         height: 2px;
         border: 0;
-        width: 100%;
         background: linear-gradient(90deg, #f0a24a, #f6c06b, #ece7df 48%, #9fd9ee, #56c4e6);
         opacity: 0.5;
       }
-
-      /* ---- faux macOS menu bar ---- */
+      nav {
+        gap: 20px;
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+      nav a:hover {
+        color: var(--text);
+      }
       .menubar {
         position: sticky;
         top: 0;
@@ -142,51 +195,26 @@
         border-bottom: 1px solid var(--line);
         font-size: 13px;
       }
-      .menubar .glyph {
+      .glyph {
         width: 15px;
         height: 15px;
         border-radius: 4px;
         background: conic-gradient(from 210deg, var(--warm), var(--cool));
       }
-      .menubar nav {
-        display: flex;
-        gap: 20px;
-        font-family: var(--mono);
-        font-size: 12.5px;
-        color: var(--muted);
-      }
-      .menubar nav a:hover {
-        color: var(--text);
-      }
-      .menubar .spacer {
-        flex: 1;
-      }
-      .menubar .status {
-        display: flex;
-        align-items: center;
+      .status {
+        margin-left: auto;
         gap: 14px;
-        font-family: var(--mono);
         font-size: 12px;
         color: var(--faint);
       }
-      .menubar .mug {
-        display: flex;
-        align-items: center;
+      .mug {
         gap: 7px;
         color: var(--warm);
       }
-      .menubar .mug img {
+      .mug img {
         width: 16px;
-        height: 16px;
         filter: drop-shadow(0 0 6px var(--warm-soft));
       }
-      @media (max-width: 680px) {
-        .menubar nav {
-          display: none;
-        }
-      }
-
-      /* ---- hero ---- */
       .hero {
         position: relative;
         padding: 96px 0 64px;
@@ -207,15 +235,12 @@
         align-items: center;
       }
       .eyebrow {
-        font-family: var(--mono);
         font-size: 12.5px;
         letter-spacing: 0.12em;
         text-transform: uppercase;
         color: var(--cool);
         margin-bottom: 22px;
-        display: inline-flex;
         gap: 10px;
-        align-items: center;
       }
       .eyebrow::before {
         content: "";
@@ -225,49 +250,38 @@
         opacity: 0.7;
       }
       h1 {
-        font-family: var(--display);
         font-weight: 800;
         line-height: 1.02;
         letter-spacing: -0.02em;
         font-size: clamp(40px, 6.4vw, 72px);
       }
-      h1 .warm {
+      .warm {
         color: var(--warm);
       }
       .lede {
-        color: var(--muted);
         font-size: clamp(16px, 1.7vw, 19px);
         margin: 24px 0 32px;
         max-width: 30em;
       }
       .cta {
-        display: flex;
         flex-wrap: wrap;
         gap: 14px;
-        align-items: center;
       }
       .brew {
-        display: flex;
-        align-items: center;
-        gap: 0;
+        max-width: 100%;
         border: 1px solid var(--line);
         border-radius: 11px;
         background: var(--panel);
         overflow: hidden;
-        font-family: var(--mono);
         font-size: 13.5px;
-      }
-      .brew {
-        max-width: 100%;
       }
       .brew code {
         padding: 13px 16px;
-        color: var(--text);
         white-space: nowrap;
         min-width: 0;
         overflow-x: auto;
       }
-      .brew code .sigil {
+      .sigil {
         color: var(--cool);
       }
       .brew button {
@@ -278,7 +292,6 @@
         color: var(--muted);
         padding: 13px 16px;
         cursor: pointer;
-        font-family: var(--mono);
         font-size: 12px;
         letter-spacing: 0.04em;
         transition:
@@ -293,15 +306,12 @@
         color: var(--warm);
       }
       .btn {
-        display: inline-flex;
-        align-items: center;
         gap: 9px;
         border-radius: 11px;
         padding: 13px 20px;
         font-weight: 600;
         font-size: 14.5px;
         border: 1px solid var(--line);
-        background: transparent;
         transition:
           border-color 0.15s,
           transform 0.15s;
@@ -312,32 +322,29 @@
       }
       .btn svg {
         width: 17px;
-        height: 17px;
       }
-      .btn.download {
+      .btn.download,
+      .btn.donate {
         background: var(--warm);
         border-color: var(--warm);
         color: #1a1205;
         font-weight: 700;
       }
-      .btn.download:hover {
-        border-color: var(--warm);
+      .btn.download:hover,
+      .donate:hover {
         box-shadow: 0 12px 30px -12px var(--warm);
       }
       .meta {
         margin-top: 26px;
-        font-family: var(--mono);
         font-size: 12px;
-        color: var(--faint);
-        display: flex;
         gap: 18px;
         flex-wrap: wrap;
       }
-      .meta b {
+      .meta b,
+      .api b {
         color: var(--muted);
         font-weight: 500;
       }
-
       .shot-hero {
         position: relative;
         display: flex;
@@ -345,16 +352,16 @@
         align-items: flex-end;
         gap: 16px;
       }
-      /* mug strip and menu shot share one explicit width so their edges always line up,
-     regardless of either image's aspect ratio */
-      .shot-hero img {
+      .shot-hero img,
+      .show-row img {
         border-radius: 14px;
         border: 1px solid var(--line);
         box-shadow:
           0 40px 80px -30px rgba(0, 0, 0, 0.7),
           0 0 0 1px rgba(255, 255, 255, 0.02);
+      }
+      .shot-hero img {
         width: 250px;
-        height: auto;
       }
       .shot-hero .mug-strip {
         box-shadow: 0 20px 44px -26px rgba(0, 0, 0, 0.6);
@@ -368,20 +375,6 @@
         filter: blur(10px);
         z-index: -1;
       }
-      @media (max-width: 860px) {
-        .hero-grid {
-          grid-template-columns: minmax(0, 1fr);
-          gap: 40px;
-        }
-        .shot-hero {
-          align-items: center;
-        }
-        .shot-hero img {
-          width: 210px;
-        }
-      }
-
-      /* ---- section scaffold ---- */
       section {
         padding: 84px 0;
       }
@@ -390,7 +383,6 @@
         margin-bottom: 46px;
       }
       .kicker {
-        font-family: var(--mono);
         font-size: 12px;
         letter-spacing: 0.14em;
         text-transform: uppercase;
@@ -398,39 +390,41 @@
         margin-bottom: 14px;
       }
       h2 {
-        font-family: var(--display);
         font-weight: 700;
         letter-spacing: -0.018em;
         font-size: clamp(28px, 3.6vw, 40px);
         line-height: 1.08;
       }
       .head p {
-        color: var(--muted);
         margin-top: 14px;
         font-size: 16.5px;
       }
-
-      /* ---- features ---- */
+      .feats,
+      .spec,
+      .card {
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        background: var(--panel);
+      }
+      .feats,
+      .spec {
+        overflow: hidden;
+      }
       .feats {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
         gap: 1px;
         background: var(--line);
-        border: 1px solid var(--line);
-        border-radius: 16px;
-        overflow: hidden;
       }
       .feat {
         background: var(--panel);
         padding: 30px 26px 32px;
-        position: relative;
         transition: background 0.2s;
       }
       .feat:hover {
         background: var(--panel2);
       }
-      .feat .tag {
-        font-family: var(--mono);
+      .tag {
         font-size: 11px;
         letter-spacing: 0.16em;
         color: var(--cool);
@@ -439,77 +433,41 @@
       }
       .feat:nth-child(3n-1) .tag,
       .feat:nth-child(4) .tag,
-      .feat:nth-child(5) .tag {
+      .show-row:nth-child(even) .tag {
         color: var(--warm);
       }
-      .feat h3 {
-        font-family: var(--display);
+      h3 {
         font-weight: 600;
         font-size: 19px;
         letter-spacing: -0.01em;
         margin-bottom: 9px;
       }
       .feat p {
-        color: var(--muted);
         font-size: 14.5px;
         line-height: 1.55;
       }
-      @media (max-width: 860px) {
-        .feats {
-          grid-template-columns: 1fr 1fr;
-        }
-      }
-      @media (max-width: 560px) {
-        .feats {
-          grid-template-columns: 1fr;
-        }
-      }
-
-      /* ---- showcase: each capability shown beside the screenshot that proves it ---- */
       .showcase {
         display: flex;
         flex-direction: column;
         gap: 72px;
       }
       .show-row {
-        display: flex;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 56px;
         align-items: center;
       }
-      .show-row:nth-child(even) {
-        flex-direction: row-reverse;
-      }
-      .show-row > div {
-        flex: 1;
-        min-width: 0;
-      }
-      .show-shot {
-        display: flex;
-        justify-content: center;
-      }
-      .show-shot img {
-        width: 100%;
-        height: auto;
-        border-radius: 14px;
-        border: 1px solid var(--line);
+      .show-row img {
+        justify-self: center;
         background: var(--panel);
         box-shadow:
           0 30px 70px -34px rgba(0, 0, 0, 0.7),
           0 0 0 1px rgba(255, 255, 255, 0.02);
       }
       .show-text .tag {
-        font-family: var(--mono);
-        font-size: 11px;
-        letter-spacing: 0.16em;
-        color: var(--cool);
-        display: block;
         margin-bottom: 14px;
       }
-      .show-row:nth-child(even) .show-text .tag {
-        color: var(--warm);
-      }
       .show-text h3 {
-        font-family: var(--display);
         font-weight: 700;
         letter-spacing: -0.015em;
         line-height: 1.08;
@@ -517,30 +475,10 @@
         margin-bottom: 14px;
       }
       .show-text p {
-        color: var(--muted);
         font-size: 16.5px;
-        line-height: 1.6;
         max-width: 34em;
       }
-      @media (max-width: 760px) {
-        .show-row,
-        .show-row:nth-child(even) {
-          flex-direction: column;
-          gap: 24px;
-        }
-        .show-text p {
-          max-width: none;
-        }
-      }
-
-      /* ---- spec / how it works ---- */
-      .spec {
-        border: 1px solid var(--line);
-        border-radius: 16px;
-        overflow: hidden;
-        background: var(--panel);
-      }
-      .spec .row {
+      .row {
         display: grid;
         grid-template-columns: 200px 1fr;
         gap: 24px;
@@ -548,182 +486,117 @@
         border-bottom: 1px solid var(--line);
         align-items: baseline;
       }
-      .spec .row:last-child {
+      .row:last-child {
         border-bottom: 0;
       }
-      .spec .what {
-        font-family: var(--display);
+      .what {
         font-weight: 600;
         font-size: 16px;
       }
-      .spec .api {
-        font-family: var(--mono);
+      .api {
         font-size: 13.5px;
-        color: var(--muted);
       }
-      .spec .api b {
+      .api b {
         color: var(--cool);
-        font-weight: 500;
       }
       .spec-note {
-        font-family: var(--mono);
         font-size: 12.5px;
         color: var(--faint);
         margin-top: 20px;
       }
-      @media (max-width: 620px) {
-        .spec .row {
-          grid-template-columns: 1fr;
-          gap: 6px;
-        }
-      }
-
-      /* ---- install ---- */
       .install-grid {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 24px;
         margin-bottom: 30px;
       }
       .card {
-        background: var(--panel);
-        border: 1px solid var(--line);
-        border-radius: 16px;
         padding: 28px;
       }
       .card h3 {
-        font-family: var(--display);
-        font-weight: 600;
         font-size: 18px;
+        letter-spacing: normal;
         margin-bottom: 14px;
-        display: flex;
-        align-items: center;
-        gap: 10px;
       }
-      .card pre {
+      pre {
         background: var(--ink);
         border: 1px solid var(--line);
         border-radius: 10px;
         padding: 14px 16px;
-        font-family: var(--mono);
         font-size: 13px;
-        color: var(--text);
         overflow-x: auto;
         line-height: 1.7;
       }
-      .card pre .sigil {
-        color: var(--cool);
-      }
-      .card pre .cmt {
+      .cmt {
         color: var(--faint);
       }
       .card p {
-        color: var(--muted);
         font-size: 14px;
         margin-top: 14px;
       }
       .reqs {
-        display: flex;
         gap: 10px;
         flex-wrap: wrap;
         margin-top: 6px;
       }
       .pill {
-        font-family: var(--mono);
         font-size: 12px;
-        color: var(--muted);
         border: 1px solid var(--line);
         border-radius: 999px;
         padding: 7px 14px;
       }
       .donate-row {
         margin-top: 34px;
-        display: flex;
-        align-items: center;
         gap: 18px;
         flex-wrap: wrap;
       }
-      .donate {
-        display: inline-flex;
-        align-items: center;
-        gap: 9px;
+      .btn.donate {
+        border: 0;
         background: linear-gradient(90deg, var(--warm), #f6b86a);
-        color: #1a1205;
-        font-weight: 700;
-        border-radius: 11px;
         padding: 13px 22px;
-        font-size: 14.5px;
         transition:
           transform 0.15s,
           box-shadow 0.15s;
       }
-      .donate:hover {
-        transform: translateY(-1px);
-        box-shadow: 0 12px 30px -12px var(--warm);
-      }
-      .donate.alt {
+      .btn.donate.alt {
         background: transparent;
         color: var(--text);
         border: 1px solid var(--cool);
-        box-shadow: none;
       }
       .donate.alt:hover {
         box-shadow: 0 12px 30px -16px var(--cool);
       }
       .donate-row span {
-        color: var(--muted);
         font-size: 14px;
         flex-basis: 100%;
       }
-      @media (max-width: 700px) {
-        .install-grid {
-          grid-template-columns: minmax(0, 1fr);
-        }
-      }
-
-      /* ---- footer ---- */
       footer {
         padding: 54px 0 70px;
         border-top: 1px solid var(--line);
         margin-top: 30px;
       }
       .foot {
-        display: flex;
         justify-content: space-between;
-        align-items: center;
         gap: 24px;
         flex-wrap: wrap;
       }
-      .foot .brand {
-        display: flex;
-        align-items: center;
+      .brand {
         gap: 12px;
-        font-family: var(--display);
         font-weight: 700;
       }
-      .foot .brand img {
+      .brand img {
         width: 30px;
-        height: 30px;
       }
       .foot nav {
-        display: flex;
         gap: 22px;
-        font-family: var(--mono);
         font-size: 13px;
-        color: var(--muted);
       }
-      .foot nav a:hover {
-        color: var(--text);
-      }
-      .foot .fineprint {
+      .fineprint {
         width: 100%;
-        font-family: var(--mono);
         font-size: 11.5px;
         color: var(--faint);
         margin-top: 8px;
       }
-
-      /* ---- reveal motion ---- */
       .reveal {
         opacity: 0;
         transform: translateY(18px);
@@ -735,6 +608,59 @@
         opacity: 1;
         transform: none;
       }
+      @media (max-width: 860px) {
+        .hero-grid {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 40px;
+        }
+        .shot-hero {
+          align-items: center;
+        }
+        .shot-hero img {
+          width: 210px;
+        }
+        .feats {
+          grid-template-columns: 1fr 1fr;
+        }
+      }
+      @media (min-width: 761px) {
+        .show-row img {
+          width: 100%;
+        }
+        .show-row:nth-child(even) img {
+          order: 1;
+        }
+      }
+      @media (max-width: 760px) {
+        .show-row {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 24px;
+        }
+        .show-text p {
+          max-width: none;
+        }
+      }
+      @media (max-width: 700px) {
+        .install-grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      @media (max-width: 680px) {
+        .menubar nav {
+          display: none;
+        }
+      }
+      @media (max-width: 620px) {
+        .row {
+          grid-template-columns: 1fr;
+          gap: 6px;
+        }
+      }
+      @media (max-width: 560px) {
+        .feats {
+          grid-template-columns: 1fr;
+        }
+      }
       @media (prefers-reduced-motion: reduce) {
         html {
           scroll-behavior: auto;
@@ -744,9 +670,7 @@
           transform: none;
           transition: none;
         }
-        .btn:hover,
-        .donate:hover,
-        .shot-hero img {
+        .btn:hover {
           transform: none;
         }
       }
@@ -764,7 +688,6 @@
         <a href="#how">How it works</a>
         <a href="#install">Install</a>
       </nav>
-      <span class="spacer"></span>
       <span class="status">
         <span>100%&nbsp;6500K</span>
         <span class="mug"><img src="assets/icon.png" alt="" />awake</span>
@@ -903,12 +826,10 @@
           </div>
           <div class="showcase">
             <div class="show-row reveal">
-              <div class="show-shot">
-                <img
-                  src="assets/screenshots/brightness-warmth.png"
-                  alt="Built-in display brightness slider at 100% and warmth slider at 0%, with an auto-brightness toggle and a moon auto-night-warmth toggle"
-                />
-              </div>
+              <img
+                src="assets/screenshots/brightness-warmth.png"
+                alt="Built-in display brightness slider at 100% and warmth slider at 0%, with an auto-brightness toggle and a moon auto-night-warmth toggle"
+              />
               <div class="show-text">
                 <span class="tag">LIGHT &amp; COLOR</span>
                 <h3>Brightness past 100%, color that warms at night</h3>
@@ -919,9 +840,7 @@
               </div>
             </div>
             <div class="show-row reveal">
-              <div class="show-shot">
-                <img src="assets/screenshots/resolution.png" alt="Curated resolution picker with looks-like sizes, HiDPI/Standard type, refresh rate, and a star marking the panel-native mode" />
-              </div>
+              <img src="assets/screenshots/resolution.png" alt="Curated resolution picker with looks-like sizes, HiDPI/Standard type, refresh rate, and a star marking the panel-native mode" />
               <div class="show-text">
                 <span class="tag">SCALING</span>
                 <h3>Resolutions macOS won't show you</h3>
@@ -932,9 +851,7 @@
               </div>
             </div>
             <div class="show-row reveal">
-              <div class="show-shot">
-                <img src="assets/screenshots/windowsnap.png" alt="Window snap submenu with a layout glyph and ⌃⌥ shortcut beside every tiling option" />
-              </div>
+              <img src="assets/screenshots/windowsnap.png" alt="Window snap submenu with a layout glyph and ⌃⌥ shortcut beside every tiling option" />
               <div class="show-text">
                 <span class="tag">TILING</span>
                 <h3>Snap windows where you mean to</h3>
@@ -945,12 +862,10 @@
               </div>
             </div>
             <div class="show-row reveal">
-              <div class="show-shot">
-                <img
-                  src="assets/screenshots/arrange.png"
-                  alt="Arrange Windows submenu - Grid 2×2, Centered over Grid, Cycle Layout, Promote to Main, Center Next/Previous, and Restore, each with a ⌃⌥⇧ shortcut"
-                />
-              </div>
+              <img
+                src="assets/screenshots/arrange.png"
+                alt="Arrange Windows submenu - Grid 2×2, Centered over Grid, Cycle Layout, Promote to Main, Center Next/Previous, and Restore, each with a ⌃⌥⇧ shortcut"
+              />
               <div class="show-text">
                 <span class="tag">LAYOUT</span>
                 <h3>Arrange every window, not just one</h3>
@@ -962,12 +877,10 @@
               </div>
             </div>
             <div class="show-row reveal">
-              <div class="show-shot">
-                <img
-                  src="assets/screenshots/transparency.png"
-                  alt="Per-app transparency rows - an opacity slider, a picture-in-picture button and a keep-on-top pin for each app, plus an all-apps slider and reset"
-                />
-              </div>
+              <img
+                src="assets/screenshots/transparency.png"
+                alt="Per-app transparency rows - an opacity slider, a picture-in-picture button and a keep-on-top pin for each app, plus an all-apps slider and reset"
+              />
               <div class="show-text">
                 <span class="tag">WINDOWS</span>
                 <h3>See-through windows, float &amp; picture-in-picture</h3>
@@ -978,9 +891,7 @@
               </div>
             </div>
             <div class="show-row reveal">
-              <div class="show-shot">
-                <img src="assets/screenshots/remote.png" alt="Remote Access submenu - relay field, connection status, this Mac's ports, relay key, and the list of Macs" />
-              </div>
+              <img src="assets/screenshots/remote.png" alt="Remote Access submenu - relay field, connection status, this Mac's ports, relay key, and the list of Macs" />
               <div class="show-text">
                 <span class="tag">REMOTE</span>
                 <h3>Your Macs, reachable from anywhere</h3>
@@ -991,9 +902,7 @@
               </div>
             </div>
             <div class="show-row reveal">
-              <div class="show-shot">
-                <img src="assets/screenshots/keepawake.png" alt="Keep Awake submenu with a toggle and timed durations from 15 minutes to 5 hours" />
-              </div>
+              <img src="assets/screenshots/keepawake.png" alt="Keep Awake submenu with a toggle and timed durations from 15 minutes to 5 hours" />
               <div class="show-text">
                 <span class="tag">POWER</span>
                 <h3>Stay awake, on your schedule</h3>
@@ -1070,8 +979,8 @@
             <span class="pill">Transparency, blur &amp; picture-in-picture need SIP off + -arm64e_preview_abi</span>
           </div>
           <div class="donate-row reveal">
-            <a class="donate" href="https://donate.stripe.com/3cI6oI7Gh1PG0eV8MJ5kk00">☕ Donate once</a>
-            <a class="donate alt" href="https://buy.stripe.com/00wbJ2f8J51S9Pv1kh5kk01">💜 Sponsor monthly</a>
+            <a class="btn donate" href="https://donate.stripe.com/3cI6oI7Gh1PG0eV8MJ5kk00">☕ Donate once</a>
+            <a class="btn donate alt" href="https://buy.stripe.com/00wbJ2f8J51S9Pv1kh5kk01">💜 Sponsor monthly</a>
             <span>Free, open-source, no ads - pay what you like if it's useful.</span>
           </div>
         </div>
@@ -1116,11 +1025,11 @@
           return true;
         } catch {
           showToast("Couldn't copy - select the command and press ⌘C");
-          return false;
         }
       }
 
       copyButton.addEventListener("click", async () => {
+        window.ddTrack?.("copy_install");
         if (!(await copyCommand(brewCommand))) return;
         copyButton.textContent = "Copied";
         copyButton.classList.add("copied");
@@ -1133,80 +1042,47 @@
       for (const el of [brewCommand, ...document.querySelectorAll("pre")]) {
         el.style.cursor = "copy";
         el.title = "Click to copy";
-        el.addEventListener("click", async () => {
-          if ((await copyCommand(el)) && window.ddTrack) window.ddTrack("copy_command");
-        });
+        el.addEventListener("click", async () => (await copyCommand(el)) && window.ddTrack?.("copy_command"));
       }
 
       const io = new IntersectionObserver(
-        (es) => {
-          es.forEach((e) => {
-            if (e.isIntersecting) {
-              e.target.classList.add("in");
-              io.unobserve(e.target);
+        (entries) => {
+          for (const { isIntersecting, target } of entries)
+            if (isIntersecting) {
+              target.classList.add("in");
+              io.unobserve(target);
             }
-          });
         },
         { threshold: 0.12 },
       );
       document.querySelectorAll(".reveal:not(.in)").forEach((el) => io.observe(el));
-    </script>
 
-    <script>
-      (function () {
-        var H = location.hostname;
-        if (!/\.pyxis3\.ai$/.test(H)) return;
-        var q = new URLSearchParams(location.search);
-        var cid = q.get("cid") || "";
-        var utm = new URLSearchParams();
-        q.forEach(function (v, k) {
-          if (/^utm_/.test(k)) utm.set(k, v);
-        });
-        var J = function (b) {
-          return new Blob([JSON.stringify(b)], { type: "application/json" });
-        };
-        function ev(name, value) {
+      (() => {
+        const host = location.hostname;
+        if (!/\.pyxis3\.ai$/.test(host)) return;
+        const query = new URLSearchParams(location.search);
+        const cid = query.get("cid") || "";
+        const utm = Object.entries(Object.fromEntries([...query].filter(([key]) => key.startsWith("utm_"))));
+        const KINDS = { download: /brew|releases|\.zip/i, donate: /stripe\.com|donate|sponsor/i, github: /github\.com\/pyxis3-ai\/displaydeck/i };
+        function track(name) {
           try {
-            navigator.sendBeacon("/api/event", J({ host: H, name: name, value: value || 0, cid: cid }));
-          } catch (e) {}
+            navigator.sendBeacon("/api/event", new Blob([JSON.stringify({ host, name, value: 0, cid })], { type: "application/json" }));
+          } catch {}
         }
-        function conv(label, value) {
-          new Image().src = "/api/conv?host=" + encodeURIComponent(H) + "&label=" + encodeURIComponent(label) + "&value=" + (value || 0) + "&cid=" + cid;
+        window.ddTrack = track;
+        track("visit");
+        for (const link of utm.length ? document.querySelectorAll('a[href*=".pyxis3.ai"]') : []) {
+          const url = new URL(link.href);
+          for (const [key, value] of utm) url.searchParams.has(key) || url.searchParams.set(key, value);
+          link.href = url;
         }
-        window.ddTrack = ev;
-        ev("visit");
-        if (utm.toString())
-          document.querySelectorAll('a[href*=".pyxis3.ai"]').forEach(function (a) {
-            try {
-              var u = new URL(a.href);
-              utm.forEach(function (v, k) {
-                if (!u.searchParams.has(k)) u.searchParams.set(k, v);
-              });
-              a.href = u.toString();
-            } catch (e) {}
-          });
-        var copybtn = document.getElementById("copybtn");
-        if (copybtn)
-          copybtn.addEventListener(
-            "click",
-            function () {
-              ev("copy_install");
-            },
-            { passive: true },
-          );
         document.addEventListener(
           "click",
-          function (e) {
-            var a = e.target.closest && e.target.closest("a");
-            if (!a) return;
-            var h = a.getAttribute("href") || "";
-            if (/brew|releases|\.zip/i.test(h)) {
-              ev("download");
-              conv("download");
-            } else if (/stripe\.com|donate|sponsor/i.test(h)) {
-              ev("donate");
-              conv("donate");
-            } else if (/github\.com\/pyxis3-ai\/displaydeck/i.test(h)) ev("github");
+          (e) => {
+            const href = e.target.closest?.("a")?.getAttribute("href");
+            const kind = Object.keys(KINDS).find((name) => KINDS[name].test(href));
+            if (kind) track(kind);
+            if (["download", "donate"].includes(kind)) new Image().src = `/api/conv?host=${host}&label=${kind}&value=0&cid=${cid}`;
           },
           true,
         );

@@ -7,9 +7,17 @@ NS_ASSUME_NONNULL_BEGIN
 #define DDLog(...) \
     os_log(OS_LOG_DEFAULT, "DisplayDeck: %{public}@", [NSString stringWithFormat:__VA_ARGS__])
 
+#define DD_SHARED_INSTANCE \
+    + (instancetype)shared { \
+        static id instance; \
+        static dispatch_once_t once; \
+        dispatch_once(&once, ^{ instance = [[self alloc] init]; }); \
+        return instance; \
+    }
+
 BOOL DDPreference(NSString *key);
 
-NSError *DDError(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
+BOOL DDFail(NSError **error, NSString *format, ...) NS_FORMAT_FUNCTION(2, 3);
 BOOL DDErrorIsCancellation(NSError *error);
 
 NSString *DDShellQuote(NSString *s);
@@ -25,6 +33,9 @@ NSArray<NSNumber *> *DDQueryDisplayList(DDDisplayListFn fn);
 
 CGDirectDisplayID DDScreenDisplayID(NSScreen *screen);
 NSScreen * _Nullable DDScreenForDisplay(CGDirectDisplayID displayID);
+
+NSArray<NSDictionary *> *DDWindowList(CGWindowListOption options);
+CGRect DDWindowBounds(NSDictionary *window);
 
 NSWindow *DDOverlayWindow(NSRect frame, NSWindowLevel level, NSView *content);
 

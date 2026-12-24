@@ -36,7 +36,7 @@ static const CGFloat kSubmenuArrowInset = 20;
 }
 
 - (void)setOn:(BOOL)on {
-    self.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    self.state = on;
     [self updateImage];
 }
 
@@ -96,8 +96,7 @@ static const CGFloat kSubmenuArrowInset = 20;
 @implementation DDMenuRow
 
 - (instancetype)initWithHeight:(CGFloat)height {
-    self = [super initWithFrame:NSMakeRect(0, 0, kRowWidth, height)];
-    if (self) {
+    if ((self = [super initWithFrame:NSMakeRect(0, 0, kRowWidth, height)])) {
         self.autoresizingMask = NSViewWidthSizable;
         [self.heightAnchor constraintEqualToConstant:height].active = YES;
     }
@@ -105,8 +104,7 @@ static const CGFloat kSubmenuArrowInset = 20;
 }
 
 - (instancetype)initWithIcon:(NSImage *)icon label:(NSString *)label submenu:(NSMenu *)submenu {
-    self = [self initWithHeight:kRowHeight];
-    if (!self) return nil;
+    if (!(self = [self initWithHeight:kRowHeight])) return nil;
     _submenu = submenu;
     _icon = [[NSImageView alloc] init];
     _icon.image = icon;
@@ -142,7 +140,7 @@ static const CGFloat kSubmenuArrowInset = 20;
                    target:(id)target action:(SEL)action submenu:(NSMenu *)submenu accessory:(NSButton *)accessory {
     DDMenuRow *row = [[self alloc] initWithIcon:DDSymbol(symbol) label:label submenu:submenu];
     NSSwitch *control = [[NSSwitch alloc] init];
-    control.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    control.state = on;
     control.controlSize = NSControlSizeMini;
     control.target = target;
     control.action = action;
@@ -243,11 +241,10 @@ static const CGFloat kSubmenuArrowInset = 20;
 
 - (void)setIconResetsSliderTo:(double)value tooltip:(NSString *)tooltip {
     self.resetValue = value;
-    [self setIconTarget:self action:@selector(resetSlider:) tooltip:tooltip];
+    [self setIconTarget:self action:@selector(resetSlider) tooltip:tooltip];
 }
 
-- (void)resetSlider:(id)sender {
-    (void)sender;
+- (void)resetSlider {
     self.slider.doubleValue = self.resetValue;
     [self.slider sendAction:self.slider.action to:self.slider.target];
 }
@@ -279,13 +276,11 @@ static const CGFloat kSubmenuArrowInset = 20;
     self.needsDisplay = YES;
 }
 
-- (void)mouseEntered:(NSEvent *)event {
-    (void)event;
+- (void)mouseEntered:(__unused NSEvent *)event {
     self.hovered = YES;
 }
 
-- (void)mouseExited:(NSEvent *)event {
-    (void)event;
+- (void)mouseExited:(__unused NSEvent *)event {
     self.hovered = NO;
 }
 
@@ -294,19 +289,15 @@ static const CGFloat kSubmenuArrowInset = 20;
     if (self.onClick) self.hovered = NO;
 }
 
-- (void)drawRect:(NSRect)dirtyRect {
-    (void)dirtyRect;
+- (void)drawRect:(__unused NSRect)dirtyRect {
     if (!self.hovered) return;
     [NSColor.selectedContentBackgroundColor setFill];
     [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 5, 0) xRadius:8 yRadius:8] fill];
 }
 
 - (void)mouseUp:(NSEvent *)event {
-    if (!self.onClick) {
-        [super mouseUp:event];
-        return;
-    }
-    DDAfterMenuCloses(self.enclosingMenuItem.menu, self.onClick);
+    if (self.onClick) DDAfterMenuCloses(self.enclosingMenuItem.menu, self.onClick);
+    else              [super mouseUp:event];
 }
 
 @end

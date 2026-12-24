@@ -6,48 +6,32 @@
 
 typedef CFTypeRef IOAVServiceRef;
 
-extern IOAVServiceRef IOAVServiceCreateWithService(CFAllocatorRef allocator,
-                                                   io_service_t service)
-    CF_RETURNS_RETAINED;
-extern IOReturn IOAVServiceWriteI2C(IOAVServiceRef service,
-                                    uint32_t chipAddress,
-                                    uint32_t dataAddress,
-                                    void *inputBuffer,
-                                    uint32_t inputBufferSize);
-
-extern CFDictionaryRef CoreDisplay_DisplayCreateInfoDictionary(CGDirectDisplayID display)
-    CF_RETURNS_RETAINED;
-
-typedef int (*DSSetFn)(CGDirectDisplayID, float);
-typedef int (*DSGetFn)(CGDirectDisplayID, float *);
-typedef int (*DSCanChangeFn)(CGDirectDisplayID);
-typedef int (*DSHasALCFn)(CGDirectDisplayID);
-typedef int (*DSGetALCFn)(CGDirectDisplayID, bool *);
-typedef int (*DSSetALCFn)(CGDirectDisplayID, bool);
+extern IOAVServiceRef IOAVServiceCreateWithService(CFAllocatorRef allocator, io_service_t service) CF_RETURNS_RETAINED;
+extern IOReturn IOAVServiceWriteI2C(IOAVServiceRef service, uint32_t chipAddress, uint32_t dataAddress,
+                                    void *inputBuffer, uint32_t inputBufferSize);
+extern CFDictionaryRef CoreDisplay_DisplayCreateInfoDictionary(CGDirectDisplayID display) CF_RETURNS_RETAINED;
 
 typedef struct {
-    DSSetFn         set;
-    DSGetFn         get;
-    DSCanChangeFn   canChange;
-    DSHasALCFn      hasALC;
-    DSGetALCFn      getALC;
-    DSSetALCFn      setALC;
+    int (*set)(CGDirectDisplayID, float);
+    int (*get)(CGDirectDisplayID, float *);
+    int (*canChange)(CGDirectDisplayID);
+    int (*hasALC)(CGDirectDisplayID);
+    int (*getALC)(CGDirectDisplayID, bool *);
+    int (*setALC)(CGDirectDisplayID, bool);
 } DSBrightnessFns;
 
 static DSBrightnessFns dsBrightness(void) {
     static DSBrightnessFns f = {0};
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        void *h = dlopen(
-            "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices",
-            RTLD_LAZY);
+        void *h = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY);
         if (!h) return;
-        f.set       = (DSSetFn)dlsym(h, "DisplayServicesSetBrightness");
-        f.get       = (DSGetFn)dlsym(h, "DisplayServicesGetBrightness");
-        f.canChange = (DSCanChangeFn)dlsym(h, "DisplayServicesCanChangeBrightness");
-        f.hasALC    = (DSHasALCFn)dlsym(h, "DisplayServicesHasAmbientLightCompensation");
-        f.getALC    = (DSGetALCFn)dlsym(h, "DisplayServicesAmbientLightCompensationEnabled");
-        f.setALC    = (DSSetALCFn)dlsym(h, "DisplayServicesEnableAmbientLightCompensation");
+        f.set       = dlsym(h, "DisplayServicesSetBrightness");
+        f.get       = dlsym(h, "DisplayServicesGetBrightness");
+        f.canChange = dlsym(h, "DisplayServicesCanChangeBrightness");
+        f.hasALC    = dlsym(h, "DisplayServicesHasAmbientLightCompensation");
+        f.getALC    = dlsym(h, "DisplayServicesAmbientLightCompensationEnabled");
+        f.setALC    = dlsym(h, "DisplayServicesEnableAmbientLightCompensation");
     });
     return f;
 }
@@ -69,16 +53,10 @@ static const int kDDCAttempts          = 2;
 
 @implementation Brightness
 
-+ (instancetype)shared {
-    static Brightness *instance;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ instance = [[Brightness alloc] init]; });
-    return instance;
-}
+DD_SHARED_INSTANCE
 
 - (instancetype)init {
-    self = [super init];
-    if (self) {
+    if ((self = [super init])) {
         _services = [NSMutableDictionary dictionary];
         _externalLevels = [[DisplayStore alloc] initWithDefaultsKey:@"DDExternalBrightness"];
         _pendingLevels = [NSMutableDictionary dictionary];
@@ -88,50 +66,29 @@ static const int kDDCAttempts          = 2;
 }
 
 - (IOAVServiceRef)resolveAVServiceFor:(CGDirectDisplayID)displayID CF_RETURNS_RETAINED {
-    CFDictionaryRef info = CoreDisplay_DisplayCreateInfoDictionary(displayID);
-    if (!info) return NULL;
-
-    NSString *location = (__bridge NSString *)CFDictionaryGetValue(info, CFSTR("IODisplayLocation"));
-    CFRelease(info);
+    NSDictionary *info = CFBridgingRelease(CoreDisplay_DisplayCreateInfoDictionary(displayID));
+    NSString *location = info[@"IODisplayLocation"];
     if (location.length == 0) return NULL;
 
     io_registry_entry_t root = IORegistryGetRootEntry(kIOMainPortDefault);
     io_iterator_t iter = 0;
-    kern_return_t kr = IORegistryEntryCreateIterator(root, kIOServicePlane,
-                                                     kIORegistryIterateRecursively, &iter);
+    kern_return_t kr = IORegistryEntryCreateIterator(root, kIOServicePlane, kIORegistryIterateRecursively, &iter);
     IOObjectRelease(root);
     if (kr != KERN_SUCCESS) return NULL;
 
     IOAVServiceRef found = NULL;
-    BOOL foundParent = NO;
+    BOOL foundParent = NO, foundService = NO;
     io_service_t svc;
-
-    while ((svc = IOIteratorNext(iter)) != MACH_PORT_NULL) {
+    while (!foundService && (svc = IOIteratorNext(iter)) != MACH_PORT_NULL) {
+        io_string_t path;
+        io_name_t name;
         if (!foundParent) {
-            io_string_t path;
-            if (IORegistryEntryGetPath(svc, kIOServicePlane, path) == KERN_SUCCESS &&
-                strcmp(path, location.UTF8String) == 0) {
-                foundParent = YES;
-            }
-            IOObjectRelease(svc);
-            continue;
-        }
-
-        io_name_t name = {0};
-        if (IORegistryEntryGetName(svc, name) == KERN_SUCCESS &&
-            strcmp(name, "DCPAVServiceProxy") == 0) {
-            CFTypeRef loc = IORegistryEntrySearchCFProperty(
-                svc, kIOServicePlane, CFSTR("Location"),
-                kCFAllocatorDefault, kIORegistryIterateRecursively);
-            BOOL isExternal = (loc && CFGetTypeID(loc) == CFStringGetTypeID() &&
-                               CFStringCompare((CFStringRef)loc, CFSTR("External"), 0) == kCFCompareEqualTo);
-            if (loc) CFRelease(loc);
-
-            if (isExternal) {
-                found = IOAVServiceCreateWithService(kCFAllocatorDefault, svc);
-                IOObjectRelease(svc);
-                break;
-            }
+            foundParent = IORegistryEntryGetPath(svc, kIOServicePlane, path) == KERN_SUCCESS &&
+                          strcmp(path, location.UTF8String) == 0;
+        } else if (IORegistryEntryGetName(svc, name) == KERN_SUCCESS && strcmp(name, "DCPAVServiceProxy") == 0) {
+            foundService = [CFBridgingRelease(IORegistryEntrySearchCFProperty(svc, kIOServicePlane, CFSTR("Location"),
+                kCFAllocatorDefault, kIORegistryIterateRecursively)) isEqual:@"External"];
+            if (foundService) found = IOAVServiceCreateWithService(kCFAllocatorDefault, svc);
         }
         IOObjectRelease(svc);
     }
@@ -203,9 +160,7 @@ static IOReturn ddWriteBrightness(IOAVServiceRef service, uint8_t percent) {
     if (!f.get) return -1;
     float v = -1;
     if (f.get(displayID, &v) != 0) return -1;
-    if (v < 0.0f) v = 0.0f;
-    if (v > 1.0f) v = 1.0f;
-    return (int)lroundf(v * 100.0f);
+    return (int)lroundf(MAX(0.0f, MIN(1.0f, v)) * 100.0f);
 }
 
 - (void)invalidateServiceCache {
@@ -235,8 +190,8 @@ static IOReturn ddWriteBrightness(IOAVServiceRef service, uint8_t percent) {
         [self sendBrightness:percent toExternal:displayID];
         return;
     }
-    DSSetFn set = dsBrightness().set;
-    int result = set ? set(displayID, percent / 100.0f) : -1;
+    DSBrightnessFns f = dsBrightness();
+    int result = f.set ? f.set(displayID, percent / 100.0f) : -1;
     if (result != 0) DDLog(@"the built-in display did not accept brightness %d (%d)", percent, result);
 }
 

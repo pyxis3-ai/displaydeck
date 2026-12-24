@@ -76,8 +76,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
 
 #pragma mark - Lifecycle
 
-- (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    (void)notification;
+- (void)applicationDidFinishLaunching:(__unused NSNotification *)notification {
     [NSUserDefaults.standardUserDefaults registerDefaults:@{
         DDSharpenEnabledKey:      @YES,
         DDTransparencyEnabledKey: @YES,
@@ -114,13 +113,12 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     [RemoteAccess.shared refreshPeers];
 
     [self.displayManager startMonitoringWithChangeHandler:^{ [weakSelf displaysChanged]; }];
-    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(didWake:)
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(didWake)
                                                            name:NSWorkspaceDidWakeNotification object:nil];
     [self settleDisplays];
 }
 
-- (void)applicationWillTerminate:(NSNotification *)notification {
-    (void)notification;
+- (void)applicationWillTerminate:(__unused NSNotification *)notification {
     [ColorTemperature.shared restoreAll];
     [WindowPiP.shared restoreAll];
     [WindowTransparency.shared restoreWindowsForQuit];
@@ -138,8 +136,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     dispatch_resume(self.terminationSignal);
 }
 
-- (void)didWake:(NSNotification *)notification {
-    (void)notification;
+- (void)didWake {
     // A monitor unplugged during sleep is only noticed a moment after waking.
     [self.displayManager scheduleChangeNotificationAfter:2];
 }
@@ -159,13 +156,10 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     [self disableBuiltInIfWanted];
     __weak __typeof(self) weakSelf = self;
     [self.displayManager recoverBuiltInWithCompletion:^(BOOL recovered) {
-        if (recovered)
-            [weakSelf postNotification:@"Built-in Display Re-enabled" body:@"No external monitor detected."
-                            identifier:kAutoManageNotifID];
-        else
-            [weakSelf postNotification:@"Built-in Display Is Still Off"
-                                  body:@"macOS did not turn it back on. Close and open the lid, or log out and back in."
-                            identifier:kAutoManageNotifID];
+        [weakSelf postNotification:recovered ? @"Built-in Display Re-enabled" : @"Built-in Display Is Still Off"
+                              body:recovered ? @"No external monitor detected."
+                                  : @"macOS did not turn it back on. Close and open the lid, or log out and back in."
+                        identifier:kAutoManageNotifID];
     }];
     [self restoreForcedHiDPIIfNeeded];
 }
@@ -186,10 +180,9 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
 
 #pragma mark - Telling and asking the user
 
-- (void)userNotificationCenter:(UNUserNotificationCenter *)center
-       willPresentNotification:(UNNotification *)notification
+- (void)userNotificationCenter:(__unused UNUserNotificationCenter *)center
+       willPresentNotification:(__unused UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
-    (void)center; (void)notification;
     completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound);
 }
 
@@ -255,7 +248,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     button.toolTip = @"DisplayDeck - click to keep awake, right-click for the menu";
     button.imageScaling = NSImageScaleProportionallyDown;
     button.target = self;
-    button.action = @selector(statusItemClicked:);
+    button.action = @selector(statusItemClicked);
     [button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
 
     self.mainMenu = [self makeMenu];
@@ -266,7 +259,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     __weak __typeof(self) weakSelf = self;
     Caffeine.shared.onChange = ^{
         [weakSelf updateStatusIcon];
-        weakSelf.awakeSwitch.state = Caffeine.shared.active ? NSControlStateValueOn : NSControlStateValueOff;
+        weakSelf.awakeSwitch.state = Caffeine.shared.active;
     };
     [self updateStatusIcon];
 }
@@ -280,8 +273,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     self.statusItem.button.image = icon;
 }
 
-- (void)statusItemClicked:(id)sender {
-    (void)sender;
+- (void)statusItemClicked {
     NSEvent *event = NSApp.currentEvent;
     if (event.type != NSEventTypeRightMouseUp && !(event.modifierFlags & NSEventModifierFlagControl)) {
         [Caffeine.shared toggle];
@@ -341,7 +333,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
 
 - (NSMenuItem *)prefItem:(NSString *)title key:(NSString *)key image:(NSImage *)image {
     NSMenuItem *item = [self itemWithTitle:title image:image action:@selector(prefItemClicked:) object:key];
-    item.state = DDPreference(key) ? NSControlStateValueOn : NSControlStateValueOff;
+    item.state = DDPreference(key);
     return item;
 }
 
@@ -410,9 +402,8 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
                            image:DDSymbol(@"exclamationmark.shield")]];
     [menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *login = [self itemWithTitle:@"Launch at Login" image:DDSymbol(@"arrow.up.forward.app")
-                                     action:@selector(toggleLoginItem:) object:nil];
-    login.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled
-        ? NSControlStateValueOn : NSControlStateValueOff;
+                                     action:@selector(toggleLoginItem) object:nil];
+    login.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
     [menu addItem:login];
 
     [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Help & Support"]];
@@ -430,8 +421,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:sender.representedObject]];
 }
 
-- (void)toggleLoginItem:(NSMenuItem *)sender {
-    (void)sender;
+- (void)toggleLoginItem {
     SMAppService *service = SMAppService.mainAppService;
     [self setLoginItemEnabled:service.status != SMAppServiceStatusEnabled];
     if (service.status == SMAppServiceStatusRequiresApproval) [SMAppService openSystemSettingsLoginItems];
@@ -468,14 +458,14 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     BOOL forced = [self.displayManager isHiDPIForcedForDisplay:display.displayID];
     NSString *suffix = forced            ? @"  \u00B7  HiDPI forced"
                      : !display.isActive ? @"  \u00B7  off"
-                     : display.isHiDPI   ? @"  \u00B7  HiDPI" : @"";
+                     : display.mode.isHiDPI   ? @"  \u00B7  HiDPI" : @"";
     [menu addItem:[NSMenuItem sectionHeaderWithTitle:[display.name stringByAppendingString:suffix]]];
 
     if (!display.isActive) {
-        if (display.logicalWidth > 0) {
-            NSMutableString *line = [sizeString(display.logicalWidth, display.logicalHeight) mutableCopy];
-            if (display.isHiDPI) [line appendString:@"  HiDPI"];
-            if (display.refreshRate > 0) [line appendFormat:@" %.0fHz", display.refreshRate];
+        if (display.mode.logicalWidth > 0) {
+            NSMutableString *line = [sizeString(display.mode.logicalWidth, display.mode.logicalHeight) mutableCopy];
+            if (display.mode.isHiDPI) [line appendString:@"  HiDPI"];
+            if (display.mode.refreshRate > 0) [line appendFormat:@" %.0fHz", display.mode.refreshRate];
             [menu addItem:[self infoItem:line image:DDSymbol(@"display")]];
         }
         [menu addItem:[self itemWithTitle:@"Enable Display" image:DDSymbol(@"power")
@@ -490,7 +480,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
                                           submenu:[self forcedModesMenuForDisplay:display.displayID current:target]]];
         return;
     }
-    [menu addItem:[self resolutionItemShowing:sizeString(display.logicalWidth, display.logicalHeight)
+    [menu addItem:[self resolutionItemShowing:sizeString(display.mode.logicalWidth, display.mode.logicalHeight)
                                       submenu:[self modesMenuForDisplay:display.displayID]]];
     if (!display.isBuiltIn) {
         [menu addItem:[self itemWithTitle:@"Disable Display" image:DDSymbol(@"power")
@@ -552,7 +542,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
             [self prefToggle:DDSharpenShaderKey symbol:@"camera.filters" onSymbol:@"camera.filters"
                      tooltip:@"Shader mode (captures the screen)"]]
         submenu:[self sharpenMenu]];
-    [sharpen setIconTarget:self action:@selector(toggleSharpen:)
+    [sharpen setIconTarget:self action:@selector(toggleSharpen)
                    tooltip:sharpenOn ? @"Click to turn Sharpen off" : @"Click to turn Sharpen on"];
     [menu addItem:[sharpen menuItem]];
 }
@@ -573,7 +563,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     for (NSString *title in titles) {
         NSMenuItem *item = [self itemWithTitle:title image:nil action:action object:nil];
         item.tag = (NSInteger)[titles indexOfObject:title] + 1;
-        item.state = item.tag == current ? NSControlStateValueOn : NSControlStateValueOff;
+        item.state = item.tag == current;
         [menu addItem:item];
     }
 }
@@ -610,8 +600,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     Sharpen.shared.radius = sender.tag;
 }
 
-- (void)toggleSharpen:(id)sender {
-    (void)sender;
+- (void)toggleSharpen {
     [self setPref:DDSharpenEnabledKey to:!DDPreference(DDSharpenEnabledKey)];
 }
 
@@ -656,12 +645,10 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
 
 - (void)enableDisplay:(NSMenuItem *)sender {
     DDDisplayInfo *display = sender.representedObject;
-    if ([self.displayManager enableDisplay:display.displayID]) {
+    if ([self.displayManager enableDisplay:display.displayID])
         [self postNotification:@"Display Enabled"
                           body:[NSString stringWithFormat:@"%@ has been enabled.", display.name]];
-        return;
-    }
-    if ([self ask:[NSString stringWithFormat:@"Couldn’t re-enable “%@”", display.name]
+    else if ([self ask:[NSString stringWithFormat:@"Couldn’t re-enable “%@”", display.name]
              info:@"macOS can only re-enable a display that was turned off while another display is connected by restarting your login session. Click “Log Out…” to do that now and restore it. You’ll be prompted to save any open work first."
             style:NSAlertStyleWarning action:@"Log Out…" cancel:@"Cancel"]) [self logOut];
 }
@@ -691,7 +678,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     NSMenuItem *item = [self itemWithTitle:@"" image:nil action:action object:choice];
     item.attributedTitle = columns(type ? @[size, type, rate] : @[size, rate], current);
     item.enabled = !current;
-    item.state = current ? NSControlStateValueOn : NSControlStateValueOff;
+    item.state = current;
     return item;
 }
 
@@ -890,7 +877,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
 - (void)addWindowItemsToMenu:(NSMenu *)menu {
     if (!DDAXTrusted()) {
         NSMenuItem *grant = [self itemWithTitle:@"Enable Snapping…" image:DDSymbol(@"macwindow.badge.plus")
-                                         action:@selector(grantWindowAccess:) object:nil];
+                                         action:@selector(grantWindowAccess) object:nil];
         grant.toolTip = @"Grant Accessibility permission to snap windows";
         [menu addItem:grant];
         return;
@@ -928,8 +915,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     [WindowManager.shared arrange:sender.tag];
 }
 
-- (void)grantWindowAccess:(id)sender {
-    (void)sender;
+- (void)grantWindowAccess {
     DDAXRequestTrust();
 }
 
@@ -945,7 +931,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     }
     if (![transparency backendAvailable]) {
         [menu addItem:[self itemWithTitle:@"Load Dock Helper…" image:DDSymbol(@"exclamationmark.triangle")
-                                   action:@selector(loadTransparency:) object:nil]];
+                                   action:@selector(loadTransparency) object:nil]];
         return;
     }
 
@@ -974,12 +960,11 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
             [self prefToggle:DDTransparencyEnabledKey symbol:@"eye.slash" onSymbol:@"eye"
                      tooltip:@"Transparency on or off"]]
         submenu:nil];
-    [all setIconTarget:self action:@selector(resetAllOpacity:) tooltip:@"Click to reset every app to 100%"];
+    [all setIconTarget:self action:@selector(resetAllOpacity) tooltip:@"Click to reset every app to 100%"];
     [menu addItem:[all menuItem]];
 }
 
-- (void)loadTransparency:(id)sender {
-    (void)sender;
+- (void)loadTransparency {
     [WindowTransparency.shared loadBackend];
 }
 
@@ -991,8 +976,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     [WindowTransparency.shared setAlphaForAllApps:sender.floatValue];
 }
 
-- (void)resetAllOpacity:(id)sender {
-    (void)sender;
+- (void)resetAllOpacity {
     [WindowTransparency.shared setAlphaForAllApps:1];
     [self refreshOpenMenu];
 }
@@ -1002,12 +986,9 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
 }
 
 - (void)togglePiP:(DDRowToggle *)sender {
-    if (DDAXTrusted()) {
-        sender.on = [WindowPiP.shared toggleForApp:(pid_t)sender.tag];
-        return;
-    }
-    DDAXRequestTrust();
-    sender.on = NO;
+    BOOL trusted = DDAXTrusted();
+    if (!trusted) DDAXRequestTrust();
+    sender.on = trusted && [WindowPiP.shared toggleForApp:(pid_t)sender.tag];
 }
 
 #pragma mark - Text smoothing
@@ -1020,7 +1001,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
                  action:@selector(setTextSmoothingLevel:) toMenu:levels];
     }
     NSButton *logOut = [NSButton buttonWithImage:DDTintedSymbol(@"rectangle.portrait.and.arrow.right", NSColor.secondaryLabelColor)
-                                          target:self action:@selector(logOutToApply:)];
+                                          target:self action:@selector(logOutToApply)];
     logOut.bordered = NO;
     logOut.toolTip = @"Text Smoothing changes apply after you log back in. Click to log out.";
     return [[DDMenuRow switchRow:@"Text Smoothing" symbol:@"textformat.size" on:TextSmoothing.enabled target:self
@@ -1035,8 +1016,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     TextSmoothing.level = sender.tag;
 }
 
-- (void)logOutToApply:(id)sender {
-    (void)sender;
+- (void)logOutToApply {
     DDAfterMenuCloses(self.mainMenu, ^{
         if ([self ask:@"Log out now?" info:@"Text Smoothing changes apply after you log back in. Apps with unsaved work will ask you about it first."
                 style:NSAlertStyleWarning action:@"Log Out" cancel:@"Cancel"]) [self logOut];
@@ -1079,10 +1059,10 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
         [menu addItem:[self infoItem:[NSString stringWithFormat:@"This Mac, ssh %d, vnc %d", remote.sshPort, remote.vncPort]
                                image:DDSymbol(@"desktopcomputer")]];
     [menu addItem:[self itemWithTitle:@"Copy This Mac's Relay Key" image:DDSymbol(@"key")
-                               action:@selector(copyRelayKey:) object:nil]];
+                               action:@selector(copyRelayKey) object:nil]];
     NSMenuItem *awake = [self itemWithTitle:@"Keep Awake While On" image:DDSymbol(@"powersleep")
-                                     action:@selector(toggleRemoteKeepAwake:) object:nil];
-    awake.state = remote.keepAwake ? NSControlStateValueOn : NSControlStateValueOff;
+                                     action:@selector(toggleRemoteKeepAwake) object:nil];
+    awake.state = remote.keepAwake;
     [menu addItem:awake];
 
     [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Connect to a Mac"]];
@@ -1104,7 +1084,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
                                    action:@selector(connectSFTP:) object:peer]];
     }
     [menu addItem:[self itemWithTitle:@"Refresh" image:DDSymbol(@"arrow.clockwise")
-                               action:@selector(refreshPeers:) object:nil]];
+                               action:@selector(refreshPeers) object:nil]];
 }
 
 - (void)remoteAccessToggled:(NSSwitch *)sender {
@@ -1121,8 +1101,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     if (![RemoteAccess.shared setRelayEndpoint:sender.stringValue]) NSBeep();
 }
 
-- (void)copyRelayKey:(id)sender {
-    (void)sender;
+- (void)copyRelayKey {
     NSString *lines = RemoteAccess.shared.authorizedKeysLines;
     if (!lines) {
         [self postNotification:@"Remote Access" body:@"Could not create this Mac's key."];
@@ -1132,8 +1111,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     [NSPasteboard.generalPasteboard setString:lines forType:NSPasteboardTypeString];
 }
 
-- (void)toggleRemoteKeepAwake:(id)sender {
-    (void)sender;
+- (void)toggleRemoteKeepAwake {
     RemoteAccess.shared.keepAwake = !RemoteAccess.shared.keepAwake;
 }
 
@@ -1149,8 +1127,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     [RemoteAccess.shared sftpPeer:sender.representedObject];
 }
 
-- (void)refreshPeers:(id)sender {
-    (void)sender;
+- (void)refreshPeers {
     [RemoteAccess.shared refreshPeers];
 }
 

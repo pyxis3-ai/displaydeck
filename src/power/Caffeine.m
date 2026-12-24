@@ -14,16 +14,10 @@ static NSString *const kExpiryKey = @"CaffeineExpiry";
 
 @implementation Caffeine
 
-+ (instancetype)shared {
-    static Caffeine *instance;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ instance = [[Caffeine alloc] init]; });
-    return instance;
-}
+DD_SHARED_INSTANCE
 
 - (instancetype)init {
-    self = [super init];
-    if (self) {
+    if ((self = [super init])) {
         _assertionID = kIOPMNullAssertionID;
         [self restoreState];
     }
@@ -43,11 +37,8 @@ static NSString *const kExpiryKey = @"CaffeineExpiry";
 
 - (void)activateForDuration:(NSTimeInterval)duration {
     if (!self.active) {
-        IOReturn r = IOPMAssertionCreateWithName(
-            kIOPMAssertionTypePreventUserIdleDisplaySleep,
-            kIOPMAssertionLevelOn,
-            CFSTR("DisplayDeck keep awake"),
-            &_assertionID);
+        IOReturn r = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep, kIOPMAssertionLevelOn,
+                                                 CFSTR("DisplayDeck keep awake"), &_assertionID);
         if (r != kIOReturnSuccess) {
             DDLog(@"could not keep this Mac awake (IOReturn 0x%X)", r);
             return;

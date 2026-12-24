@@ -81,11 +81,8 @@ static NSString *const kShaderSource = @
 
 @implementation SharpenShader
 
-- (instancetype)initWithScreen:(NSScreen *)screen
-                     displayID:(CGDirectDisplayID)displayID
-                     pixelSize:(CGSize)pixelSize {
-    self = [super init];
-    if (!self) return nil;
+- (instancetype)initWithScreen:(NSScreen *)screen displayID:(CGDirectDisplayID)displayID pixelSize:(CGSize)pixelSize {
+    if (!(self = [super init])) return nil;
 
     _screenFrame = screen.frame;
     _backingScale = screen.backingScaleFactor;
@@ -137,10 +134,10 @@ static NSString *const kShaderSource = @
     _window.alphaValue = 0.0;
     [_window orderFrontRegardless];
 
-    _renderQueue = dispatch_queue_create("com.local.DisplayDeck.sharpen.render",
-        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
-    _queue = dispatch_queue_create("com.local.DisplayDeck.sharpen",
-        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    dispatch_queue_attr_t interactive =
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+    _renderQueue = dispatch_queue_create("com.local.DisplayDeck.sharpen.render", interactive);
+    _queue = dispatch_queue_create("com.local.DisplayDeck.sharpen", interactive);
 
     __weak __typeof(self) weakSelf = self;
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO
@@ -152,9 +149,7 @@ static NSString *const kShaderSource = @
     return self;
 }
 
-- (void)captureDisplay:(CGDirectDisplayID)displayID
-                  from:(SCShareableContent *)content
-                  size:(CGSize)size
+- (void)captureDisplay:(CGDirectDisplayID)displayID from:(SCShareableContent *)content size:(CGSize)size
                  error:(NSError *)contentError {
     if (self.stopped) return;
 
@@ -204,9 +199,8 @@ static NSString *const kShaderSource = @
     }];
 }
 
-- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
+- (void)stream:(__unused SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
         ofType:(SCStreamOutputType)type {
-    (void)stream;
     if (type != SCStreamOutputTypeScreen || self.stopped) return;
 
     NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
@@ -243,17 +237,15 @@ static NSString *const kShaderSource = @
     pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
 
-    float amount = self.amount;
+    float amount = self.amount, pitch = self.pitch;
+    int block = self.blockSize, radius = MAX(1, self.radius);
     id<MTLCommandBuffer> buffer = [self.commands commandBuffer];
     id<MTLRenderCommandEncoder> encoder = [buffer renderCommandEncoderWithDescriptor:pass];
     [encoder setRenderPipelineState:self.pipeline];
     [encoder setFragmentTexture:texture atIndex:0];
-    int block = self.blockSize;
     [encoder setFragmentBytes:&amount length:sizeof amount atIndex:0];
-    int radius = MAX(1, self.radius);
     [encoder setFragmentBytes:&block length:sizeof block atIndex:1];
     [encoder setFragmentBytes:&radius length:sizeof radius atIndex:2];
-    float pitch = self.pitch;
     [encoder setFragmentBytes:&pitch length:sizeof pitch atIndex:3];
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [encoder endEncoding];
@@ -266,8 +258,7 @@ static NSString *const kShaderSource = @
     }
 }
 
-- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
-    (void)stream;
+- (void)stream:(__unused SCStream *)stream didStopWithError:(NSError *)error {
     DDLog(@"sharpen capture stopped: %@", error);
     [self fail];
 }
@@ -284,7 +275,7 @@ static NSString *const kShaderSource = @
     if (self.stopped) return;
     self.stopped = YES;
     [self.window close];
-    [self.stream stopCaptureWithCompletionHandler:^(NSError *error) { (void)error; }];
+    [self.stream stopCaptureWithCompletionHandler:^(__unused NSError *error) {}];
     self.stream = nil;
 }
 

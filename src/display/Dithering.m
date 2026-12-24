@@ -24,7 +24,7 @@ static NSString *const kDitherProperty = @"enableDither";
 
 + (BOOL)isAvailable {
     __block BOOL found = NO;
-    [self forEachFramebuffer:^(io_registry_entry_t entry) { (void)entry; found = YES; }];
+    [self forEachFramebuffer:^(__unused io_registry_entry_t entry) { found = YES; }];
     return found;
 }
 

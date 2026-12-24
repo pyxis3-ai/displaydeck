@@ -131,16 +131,10 @@ BOOL DDFrameMoved(CGRect from, CGRect to) {
 
 @implementation WindowManager
 
-+ (instancetype)shared {
-    static WindowManager *instance;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ instance = [[WindowManager alloc] init]; });
-    return instance;
-}
+DD_SHARED_INSTANCE
 
 - (instancetype)init {
-    self = [super init];
-    if (self) {
+    if ((self = [super init])) {
         _restoreFrames = [NSMutableDictionary dictionary];
         DDAXLimitWaits();
     }
@@ -238,8 +232,7 @@ BOOL DDFrameMoved(CGRect from, CGRect to) {
 
 #pragma mark - Global shortcuts
 
-static OSStatus hotkeyPressed(EventHandlerCallRef next, EventRef event, void *context) {
-    (void)next;
+static OSStatus hotkeyPressed(__unused EventHandlerCallRef next, EventRef event, void *context) {
     EventHotKeyID hotkey;
     if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL,
                           sizeof hotkey, NULL, &hotkey) != noErr) return eventNotHandledErr;
@@ -285,19 +278,12 @@ static OSStatus hotkeyPressed(EventHandlerCallRef next, EventRef event, void *co
     }
     __weak __typeof(self) weakSelf = self;
     self.dragMonitors = @[
-        [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^(NSEvent *event) {
-            (void)event;
+        [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^(__unused NSEvent *event) {
             [weakSelf endDrag];
             weakSelf.dragStart = mouseLocation();
         }],
-        [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDragged handler:^(NSEvent *event) {
-            (void)event;
-            [weakSelf mouseDragged];
-        }],
-        [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseUp handler:^(NSEvent *event) {
-            (void)event;
-            [weakSelf mouseReleased];
-        }],
+        [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDragged handler:^(__unused NSEvent *event) { [weakSelf mouseDragged]; }],
+        [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseUp handler:^(__unused NSEvent *event) { [weakSelf mouseReleased]; }],
     ];
 }
 

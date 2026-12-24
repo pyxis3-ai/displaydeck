@@ -51,16 +51,10 @@ static BOOL ddOnBattery(void) {
     return battery;
 }
 
-+ (instancetype)shared {
-    static Sharpen *instance;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ instance = [[Sharpen alloc] init]; });
-    return instance;
-}
+DD_SHARED_INSTANCE
 
 - (instancetype)init {
-    self = [super init];
-    if (self) {
+    if ((self = [super init])) {
         _amounts = [[DisplayStore alloc] initWithDefaultsKey:@"SharpenByDisplay"];
         _windows = [NSMutableDictionary dictionary];
         _shaders = [NSMutableDictionary dictionary];

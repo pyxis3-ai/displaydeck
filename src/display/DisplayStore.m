@@ -16,8 +16,7 @@ static NSString *uuidForDisplay(CGDirectDisplayID displayID) {
 }
 
 - (instancetype)initWithDefaultsKey:(NSString *)key {
-    self = [super init];
-    if (self) {
+    if ((self = [super init])) {
         _key = [key copy];
         _values = [[NSUserDefaults.standardUserDefaults dictionaryForKey:key] mutableCopy] ?: [NSMutableDictionary dictionary];
     }

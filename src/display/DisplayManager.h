@@ -3,22 +3,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-extern CGError CGSConfigureDisplayEnabled(CGDisplayConfigRef config,
-                                          CGDirectDisplayID display,
-                                          bool enabled);
-
-@interface DDDisplayInfo : NSObject
-@property (nonatomic) CGDirectDisplayID displayID;
-@property (nonatomic, copy) NSString *name;
-@property (nonatomic) BOOL isBuiltIn;
-@property (nonatomic) BOOL isActive;
-@property (nonatomic) size_t pixelWidth;
-@property (nonatomic) size_t pixelHeight;
-@property (nonatomic) size_t logicalWidth;
-@property (nonatomic) size_t logicalHeight;
-@property (nonatomic) double refreshRate;
-@property (nonatomic) BOOL isHiDPI;
-@end
+extern CGError CGSConfigureDisplayEnabled(CGDisplayConfigRef config, CGDirectDisplayID display, bool enabled);
 
 @interface DDDisplayMode : NSObject
 @property (nonatomic) size_t pixelWidth;
@@ -29,6 +14,14 @@ extern CGError CGSConfigureDisplayEnabled(CGDisplayConfigRef config,
 @property (nonatomic) BOOL isHiDPI;
 @property (nonatomic) BOOL isCurrent;
 @property (nonatomic, nullable) CGDisplayModeRef modeRef;
+@end
+
+@interface DDDisplayInfo : NSObject
+@property (nonatomic) CGDirectDisplayID displayID;
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic) BOOL isBuiltIn;
+@property (nonatomic) BOOL isActive;
+@property (nonatomic, strong, nullable) DDDisplayMode *mode;
 @end
 
 typedef void (^DisplayChangeBlock)(void);
@@ -67,9 +60,7 @@ typedef void (^DisplayChangeBlock)(void);
 - (BOOL)setMode:(DDDisplayMode *)mode forDisplay:(CGDirectDisplayID)displayID error:(NSError **)error;
 
 - (NSArray<DDDisplayMode *> *)forceHiDPIOptionsForDisplay:(CGDirectDisplayID)displayID;
-- (BOOL)forceHiDPIForDisplay:(CGDirectDisplayID)displayID
-                      atMode:(DDDisplayMode *)mode
-                       error:(NSError **)error;
+- (BOOL)forceHiDPIForDisplay:(CGDirectDisplayID)displayID atMode:(DDDisplayMode *)mode error:(NSError **)error;
 - (BOOL)stopForcedHiDPIForDisplay:(CGDirectDisplayID)displayID error:(NSError **)error;
 - (BOOL)isHiDPIForcedForDisplay:(CGDirectDisplayID)displayID;
 - (nullable DDDisplayMode *)forcedTargetForDisplay:(CGDirectDisplayID)displayID;

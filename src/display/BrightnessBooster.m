@@ -12,23 +12,13 @@ NSNotificationName const DDOverlayWindowsChanged = @"DDOverlayWindowsChanged";
 static const float kMeaningfulHeadroom = 1.05f;
 
 static BOOL fullScreenSystemOverlayActive(CGDirectDisplayID displayID) {
-    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly,
-                                                 kCGNullWindowID);
-    if (!list) return NO;
-    CGRect bounds = CGDisplayBounds(displayID);
-    BOOL active = NO;
-    for (CFIndex i = 0; i < CFArrayGetCount(list); i++) {
-        NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
-        if ([info[(__bridge NSString *)kCGWindowLayer] intValue] <= 0) continue;
-        if (![info[(__bridge NSString *)kCGWindowOwnerName] isEqualToString:@"Dock"]) continue;
-        CGRect b = CGRectZero;
-        CGRectMakeWithDictionaryRepresentation(
-            (__bridge CFDictionaryRef)info[(__bridge NSString *)kCGWindowBounds], &b);
-        if (b.size.width >= bounds.size.width * 0.9 &&
-            b.size.height >= bounds.size.height * 0.9) { active = YES; break; }
+    CGSize screen = CGDisplayBounds(displayID).size;
+    for (NSDictionary *window in DDWindowList(kCGWindowListOptionOnScreenOnly)) {
+        CGSize size = DDWindowBounds(window).size;
+        if ([window[(id)kCGWindowLayer] intValue] > 0 && [window[(id)kCGWindowOwnerName] isEqualToString:@"Dock"] &&
+            size.width >= screen.width * 0.9 && size.height >= screen.height * 0.9) return YES;
     }
-    CFRelease(list);
-    return active;
+    return NO;
 }
 
 @interface DDBoost : NSObject
@@ -40,8 +30,6 @@ static BOOL fullScreenSystemOverlayActive(CGDirectDisplayID displayID) {
 @property (nonatomic, strong) CAMetalLayer *layer;
 @property (nonatomic, strong) id<MTLCommandQueue> queue;
 @property (nonatomic, strong) CADisplayLink *link;
-- (void)renderTick;
-- (void)teardown;
 @end
 
 @implementation DDBoost
@@ -65,8 +53,7 @@ static BOOL fullScreenSystemOverlayActive(CGDirectDisplayID displayID) {
         rp.colorAttachments[0].clearColor = MTLClearColorMake(self.boost, self.boost, self.boost, 1.0);
         rp.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTLCommandBuffer> cb = [self.queue commandBuffer];
-        id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
-        [e endEncoding];
+        [[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
         [cb presentDrawable:drawable];
         [cb commit];
     }
@@ -87,16 +74,10 @@ static BOOL fullScreenSystemOverlayActive(CGDirectDisplayID displayID) {
 
 @implementation BrightnessBooster
 
-+ (instancetype)shared {
-    static BrightnessBooster *instance;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ instance = [[BrightnessBooster alloc] init]; });
-    return instance;
-}
+DD_SHARED_INSTANCE
 
 - (instancetype)init {
-    self = [super init];
-    if (self) {
+    if ((self = [super init])) {
         _device = MTLCreateSystemDefaultDevice();
         _boosts = [NSMutableDictionary dictionary];
         _learnedHeadroom = [[DisplayStore alloc] initWithDefaultsKey:@"DDBoostHeadroom"];

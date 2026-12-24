@@ -1,6 +1,7 @@
 #import "WindowPiP.h"
 #import "WindowTransparency.h"
 #import "AXWindow.h"
+#import "DDUtil.h"
 
 static const CGFloat kPiPWidth = 480.0;
 static const CGFloat kPiPMargin = 16.0;
@@ -11,16 +12,10 @@ static const CGFloat kPiPMargin = 16.0;
 
 @implementation WindowPiP
 
-+ (instancetype)shared {
-    static WindowPiP *instance;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ instance = [[WindowPiP alloc] init]; });
-    return instance;
-}
+DD_SHARED_INSTANCE
 
 - (instancetype)init {
-    self = [super init];
-    if (self) _windows = [NSMutableDictionary dictionary];
+    if ((self = [super init])) _windows = [NSMutableDictionary dictionary];
     return self;
 }
 

@@ -77,16 +77,10 @@ static NSString *publicKey(NSString *keyName) {
 
 @implementation RemoteAccess
 
-+ (instancetype)shared {
-    static RemoteAccess *instance;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ instance = [[RemoteAccess alloc] init]; });
-    return instance;
-}
+DD_SHARED_INSTANCE
 
 - (instancetype)init {
-    self = [super init];
-    if (self) {
+    if ((self = [super init])) {
         _retryDelay = kFirstRetryDelay;
         _forwards = [NSMutableDictionary dictionary];
         _peers = @[];
@@ -124,10 +118,8 @@ static NSString *publicKey(NSString *keyName) {
     [defaults setObject:relay ? @(relay.port).stringValue : nil forKey:kRelayPortKey];
     _relay = relay;
 
-    [self stopTunnel];
-    [self.peerRequest terminate];
+    [self shutdown];
     self.peerRequest = nil;
-    [self stopForwards];
     self.peers = @[];
     self.peerListing = nil;
     self.peersError = nil;

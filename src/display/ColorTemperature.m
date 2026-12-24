@@ -30,16 +30,10 @@ static float nightStrengthNow(void) {
     return [ColorTemperature nightStrengthAtHour:now.hour + now.minute / 60.0];
 }
 
-+ (instancetype)shared {
-    static ColorTemperature *instance;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ instance = [[ColorTemperature alloc] init]; });
-    return instance;
-}
+DD_SHARED_INSTANCE
 
 - (instancetype)init {
-    self = [super init];
-    if (self) {
+    if ((self = [super init])) {
         _warmths = [[DisplayStore alloc] initWithDefaultsKey:@"DDWarmth"];
         _contrasts = [[DisplayStore alloc] initWithDefaultsKey:@"DDContrast"];
         [NSTimer scheduledTimerWithTimeInterval:60 target:self selector:@selector(reapply) userInfo:nil repeats:YES];
@@ -118,8 +112,7 @@ static void temperatureGains(double kelvin, double *r, double *g, double *b) {
 
 - (void)reapply {
     NSSet<NSNumber *> *online = [NSSet setWithArray:DDQueryDisplayList(CGGetOnlineDisplayList)];
-    NSSet<NSNumber *> *wanted = [online objectsPassingTest:^BOOL(NSNumber *did, BOOL *stop) {
-        (void)stop;
+    NSSet<NSNumber *> *wanted = [online objectsPassingTest:^BOOL(NSNumber *did, __unused BOOL *stop) {
         return [self effectiveWarmthForDisplay:did.unsignedIntValue] > 0.001f ||
                [self contrastForDisplay:did.unsignedIntValue] > 0.001f;
     }];

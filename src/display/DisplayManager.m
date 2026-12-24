@@ -8,16 +8,11 @@
 #include <sys/sysctl.h>
 
 static const NSTimeInterval kDDCoalesceInterval = 0.5;
-
 static const NSTimeInterval kDDVirtualOnlineTimeout = 15.0;
-
 static const NSTimeInterval kDDEnableTimeout = 1.0;
-
 static const double kDDAspectTolerance = 0.005;
-
 static const double kDDHiDPIScales[] = {0.5, 0.625, 0.75, 0.875, 1.0, 1.125, 1.25, 1.3125, 1.35, 1.5, 1.75, 2.0};
 static const size_t kDDHiDPIScaleCount = sizeof(kDDHiDPIScales) / sizeof(*kDDHiDPIScales);
-
 static const size_t kDDMinLogicalW = 800;
 
 typedef struct { uint32_t width; uint32_t height; } SLVirtualDisplaySize;
@@ -44,32 +39,17 @@ static const SLVirtualDisplaySize kDDLargestFramebuffer = { 10240, 5760 };
 @end
 
 @interface SLVirtualDisplay : NSObject
-- (instancetype)initWithConfiguration:(SLVirtualDisplayConfiguration *)config
-                                error:(NSError **)error;
+- (instancetype)initWithConfiguration:(SLVirtualDisplayConfiguration *)config error:(NSError **)error;
 - (BOOL)applySettings:(SLVirtualDisplaySettings *)settings error:(NSError **)error;
 - (void)destroy;
 @property (nonatomic, readonly) CGDirectDisplayID displayID;
 @end
 
-extern CFDictionaryRef CoreDisplay_DisplayCreateInfoDictionary(CGDirectDisplayID display)
-    CF_RETURNS_RETAINED;
+extern CFDictionaryRef CoreDisplay_DisplayCreateInfoDictionary(CGDirectDisplayID display) CF_RETURNS_RETAINED;
 
-static CFArrayRef ddCopyAllModes(CGDirectDisplayID displayID) CF_RETURNS_RETAINED {
-    NSDictionary *opts = @{
-        (__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes: @YES
-    };
-    return CGDisplayCopyAllDisplayModes(displayID, (__bridge CFDictionaryRef)opts);
-}
-
-static CGSize ddCurrentPixelSize(CGDirectDisplayID displayID) {
-    CGSize r = CGSizeZero;
-    CGDisplayModeRef cur = CGDisplayCopyDisplayMode(displayID);
-    if (cur) {
-        r.width  = CGDisplayModeGetPixelWidth(cur);
-        r.height = CGDisplayModeGetPixelHeight(cur);
-        CGDisplayModeRelease(cur);
-    }
-    return r;
+static NSArray *ddAllModeRefs(CGDirectDisplayID displayID) {
+    return CFBridgingRelease(CGDisplayCopyAllDisplayModes(displayID,
+        (__bridge CFDictionaryRef)@{ (__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes: @YES }));
 }
 
 @implementation DDDisplayInfo
@@ -88,6 +68,34 @@ static CGSize ddCurrentPixelSize(CGDirectDisplayID displayID) {
 }
 
 @end
+
+static DDDisplayMode *ddDescribeMode(CGDisplayModeRef ref) {
+    DDDisplayMode *mode = [[DDDisplayMode alloc] init];
+    mode.modeRef       = ref;
+    mode.pixelWidth    = CGDisplayModeGetPixelWidth(ref);
+    mode.pixelHeight   = CGDisplayModeGetPixelHeight(ref);
+    mode.logicalWidth  = CGDisplayModeGetWidth(ref);
+    mode.logicalHeight = CGDisplayModeGetHeight(ref);
+    mode.refreshRate   = CGDisplayModeGetRefreshRate(ref);
+    mode.isHiDPI       = mode.pixelWidth > mode.logicalWidth;
+    return mode;
+}
+
+static DDDisplayMode *ddCurrentMode(CGDirectDisplayID displayID) {
+    CGDisplayModeRef ref = CGDisplayCopyDisplayMode(displayID);
+    if (!ref) return nil;
+    DDDisplayMode *mode = ddDescribeMode(ref);
+    CGDisplayModeRelease(ref);
+    return mode;
+}
+
+static NSString *ddSizeKey(size_t width, size_t height) {
+    return [NSString stringWithFormat:@"%zu_%zu", width, height];
+}
+
+static NSComparisonResult ddLargestFirst(double a, double b) {
+    return a > b ? NSOrderedAscending : a < b ? NSOrderedDescending : NSOrderedSame;
+}
 
 typedef CGError (^DisplayConfigBlock)(CGDisplayConfigRef config);
 
@@ -118,21 +126,16 @@ static NSString *ddLoginSession(void) {
     return [NSString stringWithFormat:@"%s/%d", boot, info.ai_asid];
 }
 
-static void displayReconfigCallback(CGDirectDisplayID display __unused,
-                                     CGDisplayChangeSummaryFlags flags,
-                                     void *userInfo) {
+static void displayReconfigCallback(__unused CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *userInfo) {
     if (flags & kCGDisplayBeginConfigurationFlag) return;
     DisplayManager *mgr = (__bridge DisplayManager *)userInfo;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [mgr scheduleChangeNotificationAfter:kDDCoalesceInterval];
-    });
+    dispatch_async(dispatch_get_main_queue(), ^{ [mgr scheduleChangeNotificationAfter:kDDCoalesceInterval]; });
 }
 
 @implementation DisplayManager
 
 - (instancetype)init {
-    self = [super init];
-    if (self) {
+    if ((self = [super init])) {
         _disabledInfos = [NSMutableDictionary dictionary];
         [self loadDisabledInfos];
     }
@@ -150,15 +153,16 @@ static void displayReconfigCallback(CGDirectDisplayID display __unused,
         NSDictionary *d = displays[key];
         if (!sessionKnown && ![d[@"builtin"] boolValue]) continue;
         DDDisplayInfo *info = [[DDDisplayInfo alloc] init];
-        info.displayID     = (CGDirectDisplayID)key.longLongValue;
-        info.name          = d[@"name"];
-        info.isBuiltIn     = [d[@"builtin"] boolValue];
-        info.pixelWidth    = [d[@"pw"] unsignedLongValue];
-        info.pixelHeight   = [d[@"ph"] unsignedLongValue];
-        info.logicalWidth  = [d[@"lw"] unsignedLongValue];
-        info.logicalHeight = [d[@"lh"] unsignedLongValue];
-        info.refreshRate   = [d[@"hz"] doubleValue];
-        info.isHiDPI       = [d[@"hidpi"] boolValue];
+        info.displayID = (CGDirectDisplayID)key.longLongValue;
+        info.name      = d[@"name"];
+        info.isBuiltIn = [d[@"builtin"] boolValue];
+        info.mode      = [[DDDisplayMode alloc] init];
+        info.mode.pixelWidth    = [d[@"pw"] unsignedLongValue];
+        info.mode.pixelHeight   = [d[@"ph"] unsignedLongValue];
+        info.mode.logicalWidth  = [d[@"lw"] unsignedLongValue];
+        info.mode.logicalHeight = [d[@"lh"] unsignedLongValue];
+        info.mode.refreshRate   = [d[@"hz"] doubleValue];
+        info.mode.isHiDPI       = [d[@"hidpi"] boolValue];
         self.disabledInfos[@(info.displayID)] = info;
     }
 }
@@ -169,23 +173,16 @@ static void displayReconfigCallback(CGDirectDisplayID display __unused,
         DDDisplayInfo *i = self.disabledInfos[idNum];
         displays[idNum.stringValue] = @{
             @"name": i.name, @"builtin": @(i.isBuiltIn),
-            @"pw": @(i.pixelWidth), @"ph": @(i.pixelHeight),
-            @"lw": @(i.logicalWidth), @"lh": @(i.logicalHeight),
-            @"hz": @(i.refreshRate), @"hidpi": @(i.isHiDPI),
+            @"pw": @(i.mode.pixelWidth), @"ph": @(i.mode.pixelHeight),
+            @"lw": @(i.mode.logicalWidth), @"lh": @(i.mode.logicalHeight),
+            @"hz": @(i.mode.refreshRate), @"hidpi": @(i.mode.isHiDPI),
         };
     }
     [NSUserDefaults.standardUserDefaults setObject:@{ @"session": ddLoginSession(), @"displays": displays }
                                             forKey:kDisabledDisplaysKey];
 }
 
-+ (instancetype)shared {
-    static DisplayManager *instance;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        instance = [[DisplayManager alloc] init];
-    });
-    return instance;
-}
+DD_SHARED_INSTANCE
 
 + (CGSize)maxHiDPIFramebuffer {
     static CGSize cap;
@@ -205,20 +202,15 @@ static void displayReconfigCallback(CGDirectDisplayID display __unused,
 + (NSArray<NSValue *> *)hidpiLogicalSizesForPanel:(CGSize)panelPixels {
     if (panelPixels.width <= 0 || panelPixels.height <= 0) return @[];
     CGSize fbCap = [self maxHiDPIFramebuffer];
-    NSMutableArray<NSValue *> *out = [NSMutableArray array];
-    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSMutableOrderedSet<NSValue *> *sizes = [NSMutableOrderedSet orderedSet];
     for (size_t i = 0; i < kDDHiDPIScaleCount; i++) {
         size_t lw = (size_t)round(panelPixels.width  * kDDHiDPIScales[i] / 2.0) * 2;
         size_t lh = (size_t)round(panelPixels.height * kDDHiDPIScales[i] / 2.0) * 2;
-        if (lw == 0 || lh == 0) continue;
-        if (lw < kDDMinLogicalW) continue;
+        if (lw < kDDMinLogicalW || lh == 0) continue;
         if (lw * 2 > (size_t)fbCap.width || lh * 2 > (size_t)fbCap.height) continue;
-        NSString *key = [NSString stringWithFormat:@"%zu_%zu", lw, lh];
-        if ([seen containsObject:key]) continue;
-        [seen addObject:key];
-        [out addObject:[NSValue valueWithSize:NSMakeSize(lw, lh)]];
+        [sizes addObject:@(NSMakeSize(lw, lh))];
     }
-    return out;
+    return sizes.array;
 }
 
 + (NSArray<DDDisplayMode *> *)fastestModes:(NSArray<DDDisplayMode *> *)modes withStandard:(BOOL)standard {
@@ -243,17 +235,16 @@ static void displayReconfigCallback(CGDirectDisplayID display __unused,
     if (err == kCGErrorSuccess) {
         phase = @"prepare";
         err = block(config);
-        if (err != kCGErrorSuccess) {
-            CGCancelDisplayConfiguration(config);
-        } else {
+        if (err == kCGErrorSuccess) {
             phase = @"commit";
             err = CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+        } else {
+            CGCancelDisplayConfiguration(config);
         }
     }
     if (err == kCGErrorSuccess) return YES;
     DDLog(@"could not %@ the display configuration (CGError %d)", phase, err);
-    if (error) *error = DDError(@"Could not %@ the display configuration (CGError %d).", phase, err);
-    return NO;
+    return DDFail(error, @"Could not %@ the display configuration (CGError %d).", phase, err);
 }
 
 - (BOOL)isVirtualDisplayID:(CGDirectDisplayID)displayID {
@@ -300,16 +291,7 @@ static void displayReconfigCallback(CGDirectDisplayID display __unused,
         info.name      = [self nameForDisplayID:did];
         info.isBuiltIn = CGDisplayIsBuiltin(did);
         info.isActive  = YES;
-        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
-        if (mode) {
-            info.logicalWidth  = CGDisplayModeGetWidth(mode);
-            info.logicalHeight = CGDisplayModeGetHeight(mode);
-            info.pixelWidth    = CGDisplayModeGetPixelWidth(mode);
-            info.pixelHeight   = CGDisplayModeGetPixelHeight(mode);
-            info.refreshRate   = CGDisplayModeGetRefreshRate(mode);
-            info.isHiDPI       = (info.pixelWidth > info.logicalWidth);
-            CGDisplayModeRelease(mode);
-        }
+        info.mode      = ddCurrentMode(did);
         [result addObject:info];
     }
 
@@ -319,76 +301,34 @@ static void displayReconfigCallback(CGDirectDisplayID display __unused,
 }
 
 - (NSArray<DDDisplayMode *> *)modesForDisplay:(CGDirectDisplayID)displayID {
-    CFArrayRef allModes = ddCopyAllModes(displayID);
-    if (!allModes) return @[];
-
-    CGDisplayModeRef curMode = CGDisplayCopyDisplayMode(displayID);
-    size_t curPW = 0, curPH = 0, curLW = 0, curLH = 0;
-    double curRate = 0;
-    uint32_t curFlags = 0;
-    if (curMode) {
-        curPW    = CGDisplayModeGetPixelWidth(curMode);
-        curPH    = CGDisplayModeGetPixelHeight(curMode);
-        curLW    = CGDisplayModeGetWidth(curMode);
-        curLH    = CGDisplayModeGetHeight(curMode);
-        curRate  = CGDisplayModeGetRefreshRate(curMode);
-        curFlags = CGDisplayModeGetIOFlags(curMode);
-        CGDisplayModeRelease(curMode);
-    }
-
+    DDDisplayMode *current = ddCurrentMode(displayID);
+    uint32_t currentFlags = current ? CGDisplayModeGetIOFlags(current.modeRef) : 0;
     NSMutableArray<DDDisplayMode *> *result = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
-
-    CFIndex count = CFArrayGetCount(allModes);
-    for (CFIndex i = 0; i < count; i++) {
-        CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(allModes, i);
-
-        size_t lw = CGDisplayModeGetWidth(mode);
-        size_t lh = CGDisplayModeGetHeight(mode);
-        size_t pw = CGDisplayModeGetPixelWidth(mode);
-        size_t ph = CGDisplayModeGetPixelHeight(mode);
-        double hz = CGDisplayModeGetRefreshRate(mode);
-        uint32_t flags = CGDisplayModeGetIOFlags(mode);
-        BOOL hidpi = (pw > lw);
-
-        NSString *key = [NSString stringWithFormat:@"%zu_%zu_%zu_%zu_%.2f_%u",
-                         pw, ph, lw, lh, hz, flags];
+    for (id item in ddAllModeRefs(displayID)) {
+        CGDisplayModeRef ref = (__bridge CGDisplayModeRef)item;
+        DDDisplayMode *mode = ddDescribeMode(ref);
+        uint32_t flags = CGDisplayModeGetIOFlags(ref);
+        NSString *key = [NSString stringWithFormat:@"%zu_%zu_%zu_%zu_%.2f_%u", mode.pixelWidth, mode.pixelHeight,
+                         mode.logicalWidth, mode.logicalHeight, mode.refreshRate, flags];
         if ([seen containsObject:key]) continue;
         [seen addObject:key];
-
-        DDDisplayMode *m = [[DDDisplayMode alloc] init];
-        m.pixelWidth          = pw;
-        m.pixelHeight         = ph;
-        m.logicalWidth        = lw;
-        m.logicalHeight       = lh;
-        m.refreshRate         = hz;
-        m.isHiDPI             = hidpi;
-        m.modeRef             = mode;
-        m.isCurrent           = (pw == curPW && ph == curPH &&
-                                 lw == curLW && lh == curLH &&
-                                 flags == curFlags &&
-                                 fabs(hz - curRate) < 0.01);
-
-        [result addObject:m];
+        mode.isCurrent = mode.pixelWidth == current.pixelWidth && mode.pixelHeight == current.pixelHeight &&
+                         mode.logicalWidth == current.logicalWidth && mode.logicalHeight == current.logicalHeight &&
+                         flags == currentFlags && fabs(mode.refreshRate - current.refreshRate) < 0.01;
+        [result addObject:mode];
     }
-    CFRelease(allModes);
-
     [result sortUsingComparator:^NSComparisonResult(DDDisplayMode *a, DDDisplayMode *b) {
-        if (a.logicalWidth  != b.logicalWidth)  return (a.logicalWidth  < b.logicalWidth)  ? NSOrderedDescending : NSOrderedAscending;
-        if (a.logicalHeight != b.logicalHeight) return (a.logicalHeight < b.logicalHeight) ? NSOrderedDescending : NSOrderedAscending;
-        if (a.isHiDPI       != b.isHiDPI)       return a.isHiDPI ? NSOrderedAscending : NSOrderedDescending;
-        if (a.refreshRate   != b.refreshRate)   return (a.refreshRate   < b.refreshRate)   ? NSOrderedDescending : NSOrderedAscending;
-        if (a.pixelWidth    != b.pixelWidth)    return (a.pixelWidth    < b.pixelWidth)    ? NSOrderedDescending : NSOrderedAscending;
-        return NSOrderedSame;
+        return ddLargestFirst(a.logicalWidth, b.logicalWidth) ?: ddLargestFirst(a.logicalHeight, b.logicalHeight)
+            ?: ddLargestFirst(a.isHiDPI, b.isHiDPI) ?: ddLargestFirst(a.refreshRate, b.refreshRate)
+            ?: ddLargestFirst(a.pixelWidth, b.pixelWidth);
     }];
-
     return result;
 }
 
 - (DDDisplayInfo *)builtInDisplay {
-    for (DDDisplayInfo *d in [self allDisplays]) {
+    for (DDDisplayInfo *d in [self allDisplays])
         if (d.isBuiltIn) return d;
-    }
     return nil;
 }
 
@@ -413,17 +353,17 @@ static void displayReconfigCallback(CGDirectDisplayID display __unused,
 
 static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
     CGSize best = CGSizeZero;
-    CFArrayRef modes = ddCopyAllModes(displayID);
-    for (CFIndex i = 0; modes && i < CFArrayGetCount(modes); i++) {
-        CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+    for (id item in ddAllModeRefs(displayID)) {
+        CGDisplayModeRef mode = (__bridge CGDisplayModeRef)item;
         CGFloat width = CGDisplayModeGetPixelWidth(mode), height = CGDisplayModeGetPixelHeight(mode);
         if (width != CGDisplayModeGetWidth(mode) || height != CGDisplayModeGetHeight(mode)) continue;
         if (width > best.width ||
             (width == best.width && (tallest ? height > best.height : height < best.height)))
             best = CGSizeMake(width, height);
     }
-    if (modes) CFRelease(modes);
-    return best.width > 0 ? best : ddCurrentPixelSize(displayID);
+    if (best.width > 0) return best;
+    DDDisplayMode *current = ddCurrentMode(displayID);
+    return CGSizeMake(current.pixelWidth, current.pixelHeight);
 }
 
 - (CGSize)nativePanelPixelsForDisplay:(CGDirectDisplayID)displayID {
@@ -440,10 +380,7 @@ static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
     DDDisplayInfo *info = nil;
     for (DDDisplayInfo *d in [self allDisplays])
         if (d.displayID == displayID && d.isActive) info = d;
-    if (!info) {
-        if (error) *error = DDError(@"The display is no longer connected.");
-        return NO;
-    }
+    if (!info) return DDFail(error, @"The display is no longer connected.");
 
     if (![self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
         return CGSConfigureDisplayEnabled(config, displayID, false);
@@ -516,38 +453,11 @@ static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
 }
 
 - (BOOL)setMode:(DDDisplayMode *)mode forDisplay:(CGDirectDisplayID)displayID error:(NSError **)error {
-    if (!mode.modeRef) {
-        if (error) *error = DDError(@"Invalid display mode.");
-        return NO;
-    }
+    if (!mode.modeRef) return DDFail(error, @"Invalid display mode.");
 
     return [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
         return CGConfigureDisplayWithDisplayMode(config, displayID, mode.modeRef, NULL);
     } error:error];
-}
-
-- (CGDisplayModeRef)copyModeOfVirtual:(CGDirectDisplayID)virtualID
-                                         logicalWidth:(size_t)lw
-                                        logicalHeight:(size_t)lh CF_RETURNS_RETAINED {
-    CFArrayRef modes = ddCopyAllModes(virtualID);
-    if (!modes) return NULL;
-
-    CGDisplayModeRef hidpi = NULL, standard = NULL;
-    CFIndex n = CFArrayGetCount(modes);
-    for (CFIndex i = 0; i < n; i++) {
-        CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
-        if (CGDisplayModeGetWidth(m)  != lw) continue;
-        if (CGDisplayModeGetHeight(m) != lh) continue;
-        if (CGDisplayModeGetPixelWidth(m) > lw) {
-            if (!hidpi) hidpi = m;
-        } else {
-            if (!standard) standard = m;
-        }
-    }
-    CGDisplayModeRef chosen = hidpi ?: standard;
-    if (chosen) CGDisplayModeRetain(chosen);
-    CFRelease(modes);
-    return chosen;
 }
 
 - (BOOL)waitForDisplayOnline:(CGDirectDisplayID)displayID timeout:(NSTimeInterval)timeout {
@@ -584,22 +494,16 @@ static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
         display.displayID != kCGNullDirectDisplay) return display;
 
     [display destroy];
-    if (error) *error = DDError(@"Could not create the virtual display: %@",
-                                failure.localizedDescription ?: @"not supported by this macOS version");
+    DDFail(error, @"Could not create the virtual display: %@",
+           failure.localizedDescription ?: @"not supported by this macOS version");
     return nil;
 }
 
-- (BOOL)forceHiDPIForDisplay:(CGDirectDisplayID)displayID
-                      atMode:(DDDisplayMode *)mode
-                       error:(NSError **)error {
-    if (self.applyingForce || self.forcedPhysical != kCGNullDirectDisplay) {
-        if (error) *error = DDError(@"HiDPI is already forced on a display. Stop it first: macOS allows one at a time.");
-        return NO;
-    }
-    if (!CGDisplayIsActive(displayID)) {
-        if (error) *error = DDError(@"HiDPI cannot be forced on a display that is off or mirrored.");
-        return NO;
-    }
+- (BOOL)forceHiDPIForDisplay:(CGDirectDisplayID)displayID atMode:(DDDisplayMode *)mode error:(NSError **)error {
+    if (self.applyingForce || self.forcedPhysical != kCGNullDirectDisplay)
+        return DDFail(error, @"HiDPI is already forced on a display. Stop it first: macOS allows one at a time.");
+    if (!CGDisplayIsActive(displayID))
+        return DDFail(error, @"HiDPI cannot be forced on a display that is off or mirrored.");
 
     self.applyingForce = YES;
     BOOL ok = NO;
@@ -612,34 +516,24 @@ static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
     return ok;
 }
 
-- (BOOL)mirrorDisplay:(CGDirectDisplayID)displayID
-    ontoVirtualAtMode:(DDDisplayMode *)target
-                error:(NSError **)error {
+- (BOOL)mirrorDisplay:(CGDirectDisplayID)displayID ontoVirtualAtMode:(DDDisplayMode *)target error:(NSError **)error {
     CGRect bounds = CGDisplayBounds(displayID);
     NSMutableDictionary<NSNumber *, NSValue *> *topology = [NSMutableDictionary dictionary];
     for (NSNumber *didNum in DDQueryDisplayList(CGGetActiveDisplayList))
         topology[didNum] = [NSValue valueWithPoint:CGDisplayBounds(didNum.unsignedIntValue).origin];
-    DDDisplayMode *previous = [[DDDisplayMode alloc] init];
-    CGDisplayModeRef current = CGDisplayCopyDisplayMode(displayID);
-    previous.modeRef = current;
-    if (current) CGDisplayModeRelease(current);
+    DDDisplayMode *previous = ddCurrentMode(displayID);
 
     self.virtualDisplay = [self createVirtualDisplayAtMode:target sourceDisplay:displayID error:error];
     if (!self.virtualDisplay) return NO;
     CGDirectDisplayID virtualID = self.virtualDisplay.displayID;
-    if (![self waitForDisplayOnline:virtualID timeout:kDDVirtualOnlineTimeout]) {
-        if (error) *error = DDError(@"The virtual display did not come online.");
-        return NO;
-    }
+    if (![self waitForDisplayOnline:virtualID timeout:kDDVirtualOnlineTimeout])
+        return DDFail(error, @"The virtual display did not come online.");
 
     [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
         return CGConfigureDisplayOrigin(config, virtualID, (int32_t)CGRectGetMaxX(bounds), (int32_t)bounds.origin.y);
     } error:NULL];
 
-    if (!CGDisplayIsActive(displayID)) {
-        if (error) *error = DDError(@"The display disconnected before HiDPI could be forced.");
-        return NO;
-    }
+    if (!CGDisplayIsActive(displayID)) return DDFail(error, @"The display disconnected before HiDPI could be forced.");
     if (![self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
         return CGConfigureDisplayMirrorOfDisplay(config, displayID, virtualID);
     } error:error]) return NO;
@@ -647,8 +541,7 @@ static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
     [self pinVirtual:virtualID toMode:target];
     if (![self virtual:virtualID isAtMode:target]) {
         [self releasePanel:displayID mode:previous topology:topology error:NULL];
-        if (error) *error = DDError(@"The virtual display did not accept the requested size, so the pointer would be misaligned.");
-        return NO;
+        return DDFail(error, @"The virtual display did not accept the requested size, so the pointer would be misaligned.");
     }
 
     [self matchGammaFromDisplay:displayID toDisplay:virtualID];
@@ -664,22 +557,23 @@ static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
 }
 
 - (void)pinVirtual:(CGDirectDisplayID)virtualID toMode:(DDDisplayMode *)target {
-    CGDisplayModeRef mode = [self copyModeOfVirtual:virtualID
-                                       logicalWidth:target.logicalWidth logicalHeight:target.logicalHeight];
+    id hiDPI = nil, standard = nil;
+    for (id item in ddAllModeRefs(virtualID)) {
+        CGDisplayModeRef ref = (__bridge CGDisplayModeRef)item;
+        if (CGDisplayModeGetWidth(ref) != target.logicalWidth || CGDisplayModeGetHeight(ref) != target.logicalHeight) continue;
+        if (CGDisplayModeGetPixelWidth(ref) > target.logicalWidth) hiDPI = hiDPI ?: item;
+        else                                                       standard = standard ?: item;
+    }
+    id mode = hiDPI ?: standard;
     if (!mode) return;
     [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
-        return CGConfigureDisplayWithDisplayMode(config, virtualID, mode, NULL);
+        return CGConfigureDisplayWithDisplayMode(config, virtualID, (__bridge CGDisplayModeRef)mode, NULL);
     } error:NULL];
-    CGDisplayModeRelease(mode);
 }
 
 - (BOOL)virtual:(CGDirectDisplayID)virtualID isAtMode:(DDDisplayMode *)target {
-    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(virtualID);
-    if (!mode) return NO;
-    BOOL matches = CGDisplayModeGetWidth(mode) == target.logicalWidth &&
-                   CGDisplayModeGetHeight(mode) == target.logicalHeight;
-    CGDisplayModeRelease(mode);
-    return matches;
+    DDDisplayMode *mode = ddCurrentMode(virtualID);
+    return mode && mode.logicalWidth == target.logicalWidth && mode.logicalHeight == target.logicalHeight;
 }
 
 - (void)matchGammaFromDisplay:(CGDirectDisplayID)source toDisplay:(CGDirectDisplayID)target {
@@ -699,71 +593,42 @@ static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
 
     NSArray<DDDisplayMode *> *panelModes = [self modesForDisplay:displayID];
 
-    NSMutableSet<NSString *> *redundantLogical = [NSMutableSet set];
-    for (DDDisplayMode *m in panelModes) {
-        if (!m.isHiDPI) continue;
-        [redundantLogical addObject:
-            [NSString stringWithFormat:@"%zu_%zu", m.logicalWidth, m.logicalHeight]];
-    }
-
-    BOOL (^aspectMatches)(double, double) = ^BOOL(double w, double h) {
-        if (h <= 0) return NO;
-        return fabs((w / h) - panelAspect) / panelAspect <= kDDAspectTolerance;
-    };
-
-    NSMutableArray<DDDisplayMode *> *options = [NSMutableArray array];
-    NSMutableSet<NSString *> *seenLogical = [NSMutableSet set];
+    NSMutableSet<NSString *> *taken = [NSMutableSet set];
+    for (DDDisplayMode *m in panelModes)
+        if (m.isHiDPI) [taken addObject:ddSizeKey(m.logicalWidth, m.logicalHeight)];
 
     NSMutableDictionary<NSString *, DDDisplayMode *> *byPixel = [NSMutableDictionary dictionary];
     for (DDDisplayMode *m in panelModes) {
-        if (m.isHiDPI) continue;
-        if (!aspectMatches((double)m.pixelWidth, (double)m.pixelHeight)) continue;
+        if (m.isHiDPI || m.pixelHeight == 0) continue;
+        if (fabs((double)m.pixelWidth / m.pixelHeight - panelAspect) / panelAspect > kDDAspectTolerance) continue;
         if (m.logicalWidth * 2 > kDDLargestFramebuffer.width || m.logicalHeight * 2 > kDDLargestFramebuffer.height) continue;
-        NSString *logKey = [NSString stringWithFormat:@"%zu_%zu",
-                            m.logicalWidth, m.logicalHeight];
-        if ([redundantLogical containsObject:logKey]) continue;
-        NSString *pxKey = [NSString stringWithFormat:@"%zu_%zu",
-                           m.pixelWidth, m.pixelHeight];
-        DDDisplayMode *cur = byPixel[pxKey];
-        if (!cur || m.refreshRate > cur.refreshRate) byPixel[pxKey] = m;
+        if ([taken containsObject:ddSizeKey(m.logicalWidth, m.logicalHeight)]) continue;
+        NSString *pixels = ddSizeKey(m.pixelWidth, m.pixelHeight);
+        DDDisplayMode *other = byPixel[pixels];
+        if (!other || m.refreshRate > other.refreshRate) byPixel[pixels] = m;
     }
-    for (DDDisplayMode *m in byPixel.allValues) {
-        [options addObject:m];
-        [seenLogical addObject:[NSString stringWithFormat:@"%zu_%zu",
-                                m.logicalWidth, m.logicalHeight]];
-    }
+    NSMutableArray<DDDisplayMode *> *options = [byPixel.allValues mutableCopy];
+    for (DDDisplayMode *m in options) [taken addObject:ddSizeKey(m.logicalWidth, m.logicalHeight)];
 
     double fastestRate = 0;
     for (DDDisplayMode *m in panelModes)
         if (m.pixelWidth == (size_t)physical.width && m.pixelHeight == (size_t)physical.height)
             fastestRate = MAX(fastestRate, m.refreshRate);
 
-    for (NSValue *sizeVal in [DisplayManager hidpiLogicalSizesForPanel:physical]) {
-        NSSize sz = sizeVal.sizeValue;
-        size_t lw = (size_t)sz.width, lh = (size_t)sz.height;
-        NSString *logKey = [NSString stringWithFormat:@"%zu_%zu", lw, lh];
-        if ([seenLogical containsObject:logKey]) continue;
-        if ([redundantLogical containsObject:logKey]) continue;
-
-        DDDisplayMode *synth = [[DDDisplayMode alloc] init];
-        synth.pixelWidth    = lw;
-        synth.pixelHeight   = lh;
-        synth.logicalWidth  = lw;
-        synth.logicalHeight = lh;
-        synth.refreshRate   = fastestRate;
-        [options addObject:synth];
-        [seenLogical addObject:logKey];
+    for (NSValue *size in [DisplayManager hidpiLogicalSizesForPanel:physical]) {
+        size_t width = (size_t)size.sizeValue.width, height = (size_t)size.sizeValue.height;
+        if ([taken containsObject:ddSizeKey(width, height)]) continue;
+        DDDisplayMode *mode = [[DDDisplayMode alloc] init];
+        mode.pixelWidth  = mode.logicalWidth  = width;
+        mode.pixelHeight = mode.logicalHeight = height;
+        mode.refreshRate = fastestRate;
+        [options addObject:mode];
     }
 
     [options sortUsingComparator:^NSComparisonResult(DDDisplayMode *a, DDDisplayMode *b) {
-        size_t areaA = a.pixelWidth * a.pixelHeight;
-        size_t areaB = b.pixelWidth * b.pixelHeight;
-        if (areaA != areaB) return (areaA < areaB) ? NSOrderedDescending : NSOrderedAscending;
-        if (a.refreshRate != b.refreshRate)
-            return (a.refreshRate < b.refreshRate) ? NSOrderedDescending : NSOrderedAscending;
-        return NSOrderedSame;
+        return ddLargestFirst(a.pixelWidth * a.pixelHeight, b.pixelWidth * b.pixelHeight)
+            ?: ddLargestFirst(a.refreshRate, b.refreshRate);
     }];
-
     return options;
 }
 
@@ -771,9 +636,7 @@ static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
     return (self.forcedPhysical == displayID) ? self.forcedTarget : nil;
 }
 
-- (BOOL)layoutVirtual:(CGDirectDisplayID)virtualID
-             atOrigin:(CGPoint)origin
-             physical:(CGDirectDisplayID)physical {
+- (BOOL)layoutVirtual:(CGDirectDisplayID)virtualID atOrigin:(CGPoint)origin physical:(CGDirectDisplayID)physical {
     return [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
         int32_t x = (int32_t)origin.x, y = (int32_t)origin.y;
         CGError e = CGConfigureDisplayOrigin(config, virtualID, x, y);
@@ -801,8 +664,7 @@ static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
     } error:error];
 }
 
-- (CGError)restoreTopology:(NSDictionary<NSNumber *, NSValue *> *)topology
-                  toConfig:(CGDisplayConfigRef)config {
+- (CGError)restoreTopology:(NSDictionary<NSNumber *, NSValue *> *)topology toConfig:(CGDisplayConfigRef)config {
     int32_t rightmost = 0;
     for (NSNumber *didNum in topology) {
         CGDirectDisplayID did = didNum.unsignedIntValue;
@@ -817,10 +679,7 @@ static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
 }
 
 - (BOOL)stopForcedHiDPIForDisplay:(CGDirectDisplayID)displayID error:(NSError **)error {
-    if (self.forcedPhysical != displayID) {
-        if (error) *error = DDError(@"HiDPI is not being forced for this display.");
-        return NO;
-    }
+    if (self.forcedPhysical != displayID) return DDFail(error, @"HiDPI is not being forced for this display.");
     BOOL ok = [self releasePanel:displayID mode:self.preForceMode topology:self.preForceTopology error:error];
     [self destroyVirtualDisplay];
     DDLog(@"stopped forcing HiDPI on display 0x%X", displayID);
@@ -844,10 +703,7 @@ static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
     if (!self.virtualDisplay) return;
     [self.virtualDisplay destroy];
     self.virtualDisplay = nil;
-    [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
-        (void)config;
-        return kCGErrorSuccess;
-    } error:NULL];
+    [self performDisplayConfig:^CGError(__unused CGDisplayConfigRef config) { return kCGErrorSuccess; } error:NULL];
 }
 
 - (void)realignForcedDisplay {
@@ -862,11 +718,10 @@ static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
     if (mirrorOK && modeOK && topologyOK) return;
 
     DDLog(@"realigning the forced display (mirror=%d mode=%d topology=%d)", mirrorOK, modeOK, topologyOK);
-    if (!mirrorOK) {
+    if (!mirrorOK)
         [self performDisplayConfig:^CGError(CGDisplayConfigRef config) {
             return CGConfigureDisplayMirrorOfDisplay(config, physical, virtualID);
         } error:NULL];
-    }
     if (!modeOK) [self pinVirtual:virtualID toMode:self.forcedTarget];
     if (!topologyOK) [self layoutVirtual:virtualID atOrigin:origin physical:physical];
 }
@@ -884,12 +739,11 @@ static CGSize ddWidestStandardMode(CGDirectDisplayID displayID, BOOL tallest) {
 - (void)startMonitoringWithChangeHandler:(DisplayChangeBlock)handler {
     self.changeHandler = handler;
     CGDisplayRegisterReconfigurationCallback(displayReconfigCallback, (__bridge void *)self);
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenParametersChanged:)
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenParametersChanged)
         name:NSApplicationDidChangeScreenParametersNotification object:nil];
 }
 
-- (void)screenParametersChanged:(NSNotification *)notification {
-    (void)notification;
+- (void)screenParametersChanged {
     [self scheduleChangeNotificationAfter:kDDCoalesceInterval];
 }
 

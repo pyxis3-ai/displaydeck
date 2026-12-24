@@ -1,13 +1,12 @@
 #import "AXWindow.h"
-#import <Cocoa/Cocoa.h>
+#import "DDUtil.h"
 
 BOOL DDAXTrusted(void) {
     return AXIsProcessTrusted();
 }
 
 void DDAXRequestTrust(void) {
-    NSDictionary *opts = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
-    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES});
 }
 
 static id systemWideElement(void) {
@@ -57,7 +56,7 @@ static BOOL isStandardWindow(AXUIElementRef window) {
     return self;
 }
 
-- (id)copyWithZone:(NSZone *)zone { (void)zone; return self; }
+- (id)copyWithZone:(__unused NSZone *)zone { return self; }
 - (NSUInteger)hash { return [self.element hash]; }
 - (BOOL)isEqual:(id)other {
     return [other isKindOfClass:DDManagedWindow.class] && [self.element isEqual:[other element]];
@@ -112,25 +111,9 @@ DDManagedWindow *DDAXMainWindowOfApp(pid_t pid) {
 }
 
 NSArray<DDManagedWindow *> *DDAXManageableWindowsOnScreen(CGRect visibleFrame) {
-    NSMutableArray<NSDictionary *> *order = [NSMutableArray array];
-    CFArrayRef cg = CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
-        kCGNullWindowID);
-    if (cg) {
-        NSInteger idx = 0;
-        for (NSDictionary *info in (__bridge NSArray *)cg) {
-            if ([info[(__bridge NSString *)kCGWindowLayer] integerValue] != 0) continue;
-            CGRect b = CGRectZero;
-            CGRectMakeWithDictionaryRepresentation(
-                (__bridge CFDictionaryRef)info[(__bridge NSString *)kCGWindowBounds], &b);
-            [order addObject:@{ @"pid": info[(__bridge NSString *)kCGWindowOwnerPID] ?: @0,
-                                @"cx":  @(CGRectGetMidX(b)),
-                                @"cy":  @(CGRectGetMidY(b)),
-                                @"idx": @(idx++) }];
-        }
-        CFRelease(cg);
-    }
-
+    NSArray<NSDictionary *> *listed =
+        [DDWindowList(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements)
+            filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"%K == 0", (id)kCGWindowLayer]];
     NSMutableArray<DDManagedWindow *> *out = [NSMutableArray array];
     for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
         if (app.activationPolicy != NSApplicationActivationPolicyRegular || app.terminated) continue;
@@ -143,20 +126,18 @@ NSArray<DDManagedWindow *> *DDAXManageableWindowsOnScreen(CGRect visibleFrame) {
             if (!m || !CGRectContainsPoint(visibleFrame, c)) continue;
             m.zIndex = NSIntegerMax;
             double bestDist = 1e18;
-            for (NSDictionary *e in order) {
-                if ([e[@"pid"] intValue] != pid) continue;
-                double dx = [e[@"cx"] doubleValue] - c.x, dy = [e[@"cy"] doubleValue] - c.y;
-                double d = dx*dx + dy*dy;
-                if (d < bestDist) { bestDist = d; m.zIndex = [e[@"idx"] integerValue]; }
+            for (NSUInteger i = 0; i < listed.count; i++) {
+                if ([listed[i][(id)kCGWindowOwnerPID] intValue] != pid) continue;
+                CGRect bounds = DDWindowBounds(listed[i]);
+                double distance = hypot(CGRectGetMidX(bounds) - c.x, CGRectGetMidY(bounds) - c.y);
+                if (distance < bestDist) { bestDist = distance; m.zIndex = (NSInteger)i; }
             }
             [out addObject:m];
         }
     }
 
     [out sortUsingComparator:^NSComparisonResult(DDManagedWindow *a, DDManagedWindow *b) {
-        if (a.zIndex < b.zIndex) return NSOrderedAscending;
-        if (a.zIndex > b.zIndex) return NSOrderedDescending;
-        return NSOrderedSame;
+        return [@(a.zIndex) compare:@(b.zIndex)];
     }];
     return out;
 }

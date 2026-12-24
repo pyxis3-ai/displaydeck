@@ -3,13 +3,14 @@
 
 static NSErrorDomain const kErrorDomain = @"com.local.DisplayDeck";
 
-NSError *DDError(NSString *format, ...) {
+BOOL DDFail(NSError **error, NSString *format, ...) {
+    if (!error) return NO;
     va_list args;
     va_start(args, format);
     NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
-    return [NSError errorWithDomain:kErrorDomain code:1
-                           userInfo:@{NSLocalizedDescriptionKey: message}];
+    *error = [NSError errorWithDomain:kErrorDomain code:1 userInfo:@{NSLocalizedDescriptionKey: message}];
+    return NO;
 }
 
 BOOL DDErrorIsCancellation(NSError *error) {
@@ -17,8 +18,7 @@ BOOL DDErrorIsCancellation(NSError *error) {
 }
 
 NSString *DDShellQuote(NSString *s) {
-    return [NSString stringWithFormat:@"'%@'",
-            [s stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
+    return [NSString stringWithFormat:@"'%@'", [s stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
 }
 
 NSString *DDAppleScriptEscape(NSString *s) {
@@ -32,12 +32,9 @@ BOOL DDRunPrivilegedShell(NSString *script, NSError **error) {
         @"do shell script \"%@\" with administrator privileges", DDAppleScriptEscape(script)];
     NSDictionary *failure = nil;
     if ([[[NSAppleScript alloc] initWithSource:source] executeAndReturnError:&failure]) return YES;
-    if (error) {
-        *error = [NSError errorWithDomain:kErrorDomain
-                                     code:[failure[NSAppleScriptErrorNumber] integerValue]
-                                 userInfo:@{NSLocalizedDescriptionKey:
-                                                failure[NSAppleScriptErrorMessage] ?: @"Shell script failed."}];
-    }
+    if (error)
+        *error = [NSError errorWithDomain:kErrorDomain code:[failure[NSAppleScriptErrorNumber] integerValue] userInfo:@{
+            NSLocalizedDescriptionKey: failure[NSAppleScriptErrorMessage] ?: @"Shell script failed."}];
     return NO;
 }
 
@@ -71,6 +68,16 @@ NSScreen *DDScreenForDisplay(CGDirectDisplayID displayID) {
     for (NSScreen *screen in NSScreen.screens)
         if (DDScreenDisplayID(screen) == displayID) return screen;
     return nil;
+}
+
+NSArray<NSDictionary *> *DDWindowList(CGWindowListOption options) {
+    return CFBridgingRelease(CGWindowListCopyWindowInfo(options, kCGNullWindowID)) ?: @[];
+}
+
+CGRect DDWindowBounds(NSDictionary *window) {
+    CGRect bounds = CGRectZero;
+    CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &bounds);
+    return bounds;
 }
 
 NSWindow *DDOverlayWindow(NSRect frame, NSWindowLevel level, NSView *content) {
