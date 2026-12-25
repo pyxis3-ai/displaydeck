@@ -15,7 +15,7 @@ Disable & enable screens, Force HiDPI, brightness with EDR boost, color warmth (
 
 <sub>
 
-[**Features**](#features) | [**Screenshots**](#screenshots) | [**Install**](#install) | [**Requirements**](#requirements) | [**How it works**](#how-it-works) | [**FAQ**](#faq) | [**Support**](#support--sponsors) | [**License**](#license)
+[**Website**](https://oss.pyxis3.ai/#displaydeck) | [**Features**](#features) | [**Screenshots**](#screenshots) | [**Install**](#install) | [**Requirements**](#requirements) | [**How it works**](#how-it-works) | [**FAQ**](#faq) | [**Support**](#support--sponsors) | [**License**](#license)
 
 </sub>
 
