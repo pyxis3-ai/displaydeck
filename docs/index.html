@@ -59,8 +59,6 @@
         --warm: #f0a24a;
         --warm-ink: #a6520a;
         --cool: #0b7194;
-        --warm-soft: rgba(240, 162, 74, 0.18);
-        --cool-soft: rgba(86, 196, 230, 0.18);
         --display: "Bricolage Grotesque", system-ui, sans-serif;
         --body: "Inter", system-ui, sans-serif;
         --mono: "JetBrains Mono", ui-monospace, monospace;
@@ -113,7 +111,6 @@
       }
       nav,
       .status,
-      .eyebrow,
       .brew,
       .brew button,
       .meta,
@@ -136,7 +133,6 @@
       }
       nav,
       .status,
-      .eyebrow,
       .mug,
       .cta,
       .btn,
@@ -149,7 +145,6 @@
         display: flex;
         align-items: center;
       }
-      .eyebrow,
       .btn {
         display: inline-flex;
       }
@@ -178,10 +173,9 @@
         padding: 0 24px;
       }
       .thread {
-        height: 2px;
+        height: 1px;
         border: 0;
-        background: linear-gradient(90deg, #f0a24a, #f6c06b, #ece7df 48%, #9fd9ee, #56c4e6);
-        opacity: 0.5;
+        background: var(--line);
       }
       nav {
         gap: 20px;
@@ -200,8 +194,7 @@
         gap: 22px;
         height: 38px;
         padding: 0 18px;
-        background: rgba(251, 251, 252, 0.78);
-        backdrop-filter: blur(18px) saturate(140%);
+        background: var(--bg);
         border-bottom: 1px solid var(--line);
         font-size: 13px;
       }
@@ -223,41 +216,16 @@
       }
       .mug img {
         width: 16px;
-        filter: drop-shadow(0 0 6px var(--warm-soft));
       }
       .hero {
         position: relative;
         padding: 96px 0 64px;
-      }
-      .hero::before {
-        content: "";
-        position: absolute;
-        inset: -20% -10% auto -10%;
-        height: 520px;
-        z-index: -1;
-        background: radial-gradient(60% 80% at 22% 30%, var(--warm-soft), transparent 70%), radial-gradient(55% 80% at 85% 18%, var(--cool-soft), transparent 70%);
-        filter: blur(8px);
       }
       .hero-grid {
         display: grid;
         grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
         gap: 48px;
         align-items: center;
-      }
-      .eyebrow {
-        font-size: 12.5px;
-        letter-spacing: 0.12em;
-        text-transform: uppercase;
-        color: var(--cool);
-        margin-bottom: 22px;
-        gap: 10px;
-      }
-      .eyebrow::before {
-        content: "";
-        width: 26px;
-        height: 1px;
-        background: var(--cool);
-        opacity: 0.7;
       }
       h1 {
         font-weight: 800;
@@ -328,13 +296,10 @@
         font-weight: 600;
         font-size: 14.5px;
         border: 1px solid var(--line);
-        transition:
-          border-color 0.15s,
-          transform 0.15s;
+        transition: border-color 0.15s;
       }
       .btn:hover {
         border-color: var(--cool);
-        transform: translateY(-1px);
       }
       .btn svg {
         width: 17px;
@@ -346,17 +311,12 @@
         color: #1a1205;
         font-weight: 700;
       }
-      .btn.download:hover,
-      .donate:hover {
-        box-shadow: 0 12px 30px -12px var(--warm);
-      }
       .meta {
         margin-top: 26px;
         font-size: 12px;
         gap: 18px;
         flex-wrap: wrap;
       }
-      .meta b,
       .api b {
         color: var(--muted);
         font-weight: 500;
@@ -372,22 +332,9 @@
       .show-row img {
         border-radius: 14px;
         border: 1px solid var(--line);
-        box-shadow: 0 40px 80px -30px rgba(21, 23, 28, 0.28);
       }
       .shot-hero img {
         width: 250px;
-      }
-      .shot-hero .mug-strip {
-        box-shadow: 0 20px 44px -26px rgba(21, 23, 28, 0.22);
-      }
-      .shot-hero::after {
-        content: "";
-        position: absolute;
-        inset: auto 0 -30px 0;
-        height: 60px;
-        background: radial-gradient(50% 100% at 70% 0, var(--warm-soft), transparent);
-        filter: blur(10px);
-        z-index: -1;
       }
       section {
         padding: 84px 0;
@@ -455,7 +402,6 @@
       .show-row img {
         justify-self: center;
         background: var(--panel);
-        box-shadow: 0 30px 70px -34px rgba(21, 23, 28, 0.26);
       }
       .show-text h3 {
         font-weight: 700;
@@ -543,19 +489,12 @@
       }
       .btn.donate {
         border: 0;
-        background: linear-gradient(90deg, var(--warm), #f6b86a);
         padding: 13px 22px;
-        transition:
-          transform 0.15s,
-          box-shadow 0.15s;
       }
       .btn.donate.alt {
         background: transparent;
         color: var(--text);
         border: 1px solid var(--cool);
-      }
-      .donate.alt:hover {
-        box-shadow: 0 12px 30px -16px var(--cool);
       }
       .donate-row span {
         font-size: 14px;
@@ -645,9 +584,6 @@
         html {
           scroll-behavior: auto;
         }
-        .btn:hover {
-          transform: none;
-        }
       }
     </style>
     <script>
@@ -673,7 +609,6 @@
       <header class="hero">
         <div class="wrap hero-grid">
           <div>
-            <span class="eyebrow">macOS menu-bar app, Apple Silicon, open source</span>
             <h1>Total control of&nbsp;your <span class="warm">Mac's displays.</span></h1>
             <p class="lede">
               Disable screens, force crisp HiDPI, push brightness past 100%, warm the colors (auto at night), snap windows into place, make any window float or go transparent, reach your Mac from
@@ -699,12 +634,7 @@
                 GitHub
               </a>
             </div>
-            <div class="meta">
-              <span><b>Free &amp; MIT</b></span>
-              <span><b>Under 1 MB</b></span>
-              <span><b>No telemetry</b></span>
-              <span><b>macOS 14+</b></span>
-            </div>
+            <p class="meta">Free and open source (MIT) · Apple Silicon · macOS 14 or later · under 1 MB · no telemetry</p>
           </div>
           <div class="shot-hero">
             <img class="mug-strip" src="assets/screenshots/menubar.png" alt="DisplayDeck's menu-bar mug - empty when idle, filled while keeping awake" />
