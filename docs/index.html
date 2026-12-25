@@ -588,17 +588,6 @@
         color: var(--faint);
         margin-top: 8px;
       }
-      .reveal {
-        opacity: 0;
-        transform: translateY(18px);
-        transition:
-          opacity 0.7s ease,
-          transform 0.7s ease;
-      }
-      .reveal.in {
-        opacity: 1;
-        transform: none;
-      }
       @media (max-width: 860px) {
         .hero-grid {
           grid-template-columns: minmax(0, 1fr);
@@ -656,11 +645,6 @@
         html {
           scroll-behavior: auto;
         }
-        .reveal {
-          opacity: 1;
-          transform: none;
-          transition: none;
-        }
         .btn:hover {
           transform: none;
         }
@@ -688,7 +672,7 @@
     <main>
       <header class="hero">
         <div class="wrap hero-grid">
-          <div class="reveal in">
+          <div>
             <span class="eyebrow">macOS menu-bar app, Apple Silicon, open source</span>
             <h1>Total control of&nbsp;your <span class="warm">Mac's displays.</span></h1>
             <p class="lede">
@@ -722,7 +706,7 @@
               <span><b>macOS 14+</b></span>
             </div>
           </div>
-          <div class="shot-hero reveal in">
+          <div class="shot-hero">
             <img class="mug-strip" src="assets/screenshots/menubar.png" alt="DisplayDeck's menu-bar mug - empty when idle, filled while keeping awake" />
             <img src="assets/screenshots/menu.png" alt="DisplayDeck menu - brightness and warmth sliders, window snapping, and per-app transparency controls" />
           </div>
@@ -733,11 +717,11 @@
 
       <section id="features">
         <div class="wrap">
-          <div class="head reveal">
+          <div class="head">
             <h2>Total display &amp; window control, one menu.</h2>
             <p>Each one leans on a private macOS framework to do something the system settings won't let you.</p>
           </div>
-          <div class="feats reveal">
+          <div class="feats">
             <div class="feat">
               <h3>Disable any screen</h3>
               <p>
@@ -799,12 +783,12 @@
 
       <section id="screens" style="padding-top: 0">
         <div class="wrap">
-          <div class="head reveal">
+          <div class="head">
             <h2>Every control, shown where you use it.</h2>
             <p>Real captures from the menu bar - each one is the actual control, not a mockup.</p>
           </div>
           <div class="showcase">
-            <div class="show-row reveal">
+            <div class="show-row">
               <img
                 src="assets/screenshots/brightness-warmth.png"
                 alt="Built-in display brightness slider at 100% and warmth slider at 0%, with an auto-brightness toggle and a moon auto-night-warmth toggle"
@@ -817,7 +801,7 @@
                 </p>
               </div>
             </div>
-            <div class="show-row reveal">
+            <div class="show-row">
               <img src="assets/screenshots/resolution.png" alt="Curated resolution picker with looks-like sizes, HiDPI/Standard type, refresh rate, and a star marking the panel-native mode" />
               <div class="show-text">
                 <h3>Resolutions macOS won't show you</h3>
@@ -827,7 +811,7 @@
                 </p>
               </div>
             </div>
-            <div class="show-row reveal">
+            <div class="show-row">
               <img src="assets/screenshots/windowsnap.png" alt="Window snap submenu with a layout glyph and ⌃⌥ shortcut beside every tiling option" />
               <div class="show-text">
                 <h3>Snap windows where you mean to</h3>
@@ -837,7 +821,7 @@
                 </p>
               </div>
             </div>
-            <div class="show-row reveal">
+            <div class="show-row">
               <img
                 src="assets/screenshots/arrange.png"
                 alt="Arrange Windows submenu - Grid 2×2, Centered over Grid, Cycle Layout, Promote to Main, Center Next/Previous, and Restore, each with a ⌃⌥⇧ shortcut"
@@ -851,7 +835,7 @@
                 </p>
               </div>
             </div>
-            <div class="show-row reveal">
+            <div class="show-row">
               <img
                 src="assets/screenshots/transparency.png"
                 alt="Per-app transparency rows - an opacity slider, a picture-in-picture button and a keep-on-top pin for each app, plus an all-apps slider and reset"
@@ -864,7 +848,7 @@
                 </p>
               </div>
             </div>
-            <div class="show-row reveal">
+            <div class="show-row">
               <img src="assets/screenshots/remote.png" alt="Remote Access submenu - relay field, connection status, this Mac's ports, relay key, and the list of Macs" />
               <div class="show-text">
                 <h3>Your Macs, reachable from anywhere</h3>
@@ -874,7 +858,7 @@
                 </p>
               </div>
             </div>
-            <div class="show-row reveal">
+            <div class="show-row">
               <img src="assets/screenshots/keepawake.png" alt="Keep Awake submenu with a toggle and timed durations from 15 minutes to 5 hours" />
               <div class="show-text">
                 <h3>Stay awake, on your schedule</h3>
@@ -889,11 +873,11 @@
 
       <section id="how">
         <div class="wrap">
-          <div class="head reveal">
+          <div class="head">
             <h2>Built on the frameworks Apple doesn't document.</h2>
             <p>No third-party binaries, no daemon, nothing phoned home - just direct calls into private CoreGraphics, SkyLight and DisplayServices APIs.</p>
           </div>
-          <div class="spec reveal">
+          <div class="spec">
             <div class="row">
               <span class="what">Disable display</span><span class="api"><b>CGSConfigureDisplayEnabled</b> - flips a screen off at the window-server level</span>
             </div>
@@ -926,10 +910,10 @@
 
       <section id="install">
         <div class="wrap">
-          <div class="head reveal">
+          <div class="head">
             <h2>Two ways in.</h2>
           </div>
-          <div class="install-grid reveal">
+          <div class="install-grid">
             <div class="card">
               <h3>Homebrew</h3>
               <pre tabindex="0"><span class="sigil">$</span> brew install --cask pyxis3-ai/tap/displaydeck</pre>
@@ -943,12 +927,12 @@
               <p>Builds, signs, copies to <code>/Applications</code>, and launches. Starts at login by default.</p>
             </div>
           </div>
-          <div class="reqs reveal">
+          <div class="reqs">
             <span class="pill">macOS 14+</span>
             <span class="pill">Apple Silicon</span>
             <span class="pill">Transparency, blur &amp; picture-in-picture need SIP off + -arm64e_preview_abi</span>
           </div>
-          <div class="donate-row reveal">
+          <div class="donate-row">
             <a class="btn donate" href="https://donate.stripe.com/3cI6oI7Gh1PG0eV8MJ5kk00">☕ Donate once</a>
             <a class="btn donate alt" href="https://buy.stripe.com/00wbJ2f8J51S9Pv1kh5kk01">💜 Sponsor monthly</a>
             <span>Free, open-source, no ads - pay what you like if it's useful.</span>
@@ -1012,18 +996,6 @@
         el.title = "Click to copy";
         el.addEventListener("click", async () => (await copyCommand(el, el === brewCommand ? copyButton : el)) && window.ddTrack?.("copy_command"));
       }
-
-      const io = new IntersectionObserver(
-        (entries) => {
-          for (const { isIntersecting, target } of entries)
-            if (isIntersecting) {
-              target.classList.add("in");
-              io.unobserve(target);
-            }
-        },
-        { threshold: 0.12 },
-      );
-      document.querySelectorAll(".reveal:not(.in)").forEach((el) => io.observe(el));
 
       (() => {
         const host = location.hostname;
