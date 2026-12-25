@@ -211,9 +211,7 @@ Issues, ideas, and PRs are welcome - see **[CONTRIBUTING.md](CONTRIBUTING.md)** 
 DisplayDeck is free, open-source, and has no tracking or ads. If it's useful to you, you can support continued development - pay what you like, once or monthly:
 
 <p align="center">
-  <a href="https://donate.stripe.com/3cI6oI7Gh1PG0eV8MJ5kk00"><img src="https://img.shields.io/badge/%20Donate%20once-pay%20what%20you%20like-635bff?logo=stripe&logoColor=white" alt="Donate once via Stripe" height="30" /></a>
-  &nbsp;
-  <a href="https://buy.stripe.com/00wbJ2f8J51S9Pv1kh5kk01"><img src="https://img.shields.io/badge/%20Sponsor%20monthly-recurring-56c4e6?logo=stripe&logoColor=white" alt="Sponsor monthly via Stripe" height="30" /></a>
+  <a href="https://oss.pyxis3.ai/#support"><img src="https://img.shields.io/badge/%20Support-pay%20what%20you%20like%2C%20once%20or%20monthly-635bff?logo=stripe&logoColor=white" alt="Support: pay what you like, once or monthly" height="30" /></a>
 </p>
 
 ## License

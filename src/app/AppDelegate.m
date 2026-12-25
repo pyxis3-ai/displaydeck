@@ -409,7 +409,7 @@ static NSAttributedString *columns(NSArray<NSString *> *values, BOOL bold) {
     [menu addItem:[NSMenuItem sectionHeaderWithTitle:@"Help & Support"]];
     NSString *issues = @"https://github.com/pyxis3-ai/displaydeck/issues/new";
     [menu addItem:[self itemWithTitle:@"Support DisplayDeck…" image:DDSymbol(@"heart") action:@selector(openLink:)
-                               object:@"https://donate.stripe.com/3cI6oI7Gh1PG0eV8MJ5kk00"]];
+                               object:@"https://oss.pyxis3.ai/#support"]];
     [menu addItem:[self itemWithTitle:@"Report a Bug…" image:DDSymbol(@"ladybug") action:@selector(openLink:)
                                object:[issues stringByAppendingString:@"?labels=bug&title=Bug%3A+"]]];
     [menu addItem:[self itemWithTitle:@"Request a Feature…" image:DDSymbol(@"lightbulb") action:@selector(openLink:)

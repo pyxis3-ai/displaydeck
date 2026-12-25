@@ -491,11 +491,6 @@
         border: 0;
         padding: 13px 22px;
       }
-      .btn.donate.alt {
-        background: transparent;
-        color: var(--text);
-        border: 1px solid var(--cool);
-      }
       .donate-row span {
         font-size: 14px;
         flex-basis: 100%;
@@ -863,8 +858,7 @@
             <span class="pill">Transparency, blur &amp; picture-in-picture need SIP off + -arm64e_preview_abi</span>
           </div>
           <div class="donate-row">
-            <a class="btn donate" href="https://donate.stripe.com/3cI6oI7Gh1PG0eV8MJ5kk00">☕ Donate once</a>
-            <a class="btn donate alt" href="https://buy.stripe.com/00wbJ2f8J51S9Pv1kh5kk01">💜 Sponsor monthly</a>
+            <a class="btn donate" href="https://oss.pyxis3.ai/#support">☕ Support DisplayDeck</a>
             <span>Free, open-source, no ads - pay what you like if it's useful.</span>
           </div>
         </div>
@@ -877,7 +871,7 @@
           <a href="https://github.com/pyxis3-ai/displaydeck">GitHub</a>
           <a href="https://github.com/pyxis3-ai/displaydeck/releases/latest">Releases</a>
           <a href="https://github.com/pyxis3-ai/displaydeck/blob/main/CONTRIBUTING.md">Contributing</a>
-          <a href="https://donate.stripe.com/3cI6oI7Gh1PG0eV8MJ5kk00">Donate</a>
+          <a href="https://oss.pyxis3.ai/#support">Donate</a>
         </nav>
         <p class="fineprint">MIT</p>
       </div>
@@ -933,7 +927,7 @@
         const query = new URLSearchParams(location.search);
         const cid = query.get("cid") || "";
         const utm = Object.entries(Object.fromEntries([...query].filter(([key]) => key.startsWith("utm_"))));
-        const KINDS = { download: /brew|releases|\.zip/i, donate: /stripe\.com|donate|sponsor/i, github: /github\.com\/pyxis3-ai\/displaydeck/i };
+        const KINDS = { download: /brew|releases|\.zip/i, donate: /oss\.pyxis3\.ai\/#support/i, github: /github\.com\/pyxis3-ai\/displaydeck/i };
         function track(name) {
           try {
             navigator.sendBeacon("/api/event", new Blob([JSON.stringify({ host, name, value: 0, cid })], { type: "application/json" }));
